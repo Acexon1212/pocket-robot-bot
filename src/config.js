@@ -13,7 +13,10 @@ const OTC_ASSETS = [
 
 module.exports = {
   TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN || '',
-  POCKET_OPTION_SSID: process.env.POCKET_OPTION_SSID || '',
+  // Keep the legacy single SSID as a demo-only fallback during migration.
+  POCKET_OPTION_DEMO_SSID:
+    process.env.POCKET_OPTION_DEMO_SSID || process.env.POCKET_OPTION_SSID || '',
+  POCKET_OPTION_REAL_SSID: process.env.POCKET_OPTION_REAL_SSID || '',
   POCKET_OPTION_WS_URL:
     process.env.POCKET_OPTION_WS_URL ||
     'wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket',
