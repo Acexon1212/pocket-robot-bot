@@ -29,6 +29,33 @@ class PocketOptionClient {
     return Boolean(this.rawSsid);
   }
 
+  setAccountMode(mode) {
+    const nextMode = mode === 'REAL' ? 'REAL' : 'DEMO';
+    if (!this.hasSsid()) {
+      throw new Error('Pocket Option session is not configured.');
+    }
+    if (nextMode === this.accountMode) return false;
+
+    this.accountMode = nextMode;
+    this.authenticated = false;
+    this.candlesBySymbol.clear();
+    for (const resolve of this.pendingHistoryResolvers.values()) resolve(null);
+    this.pendingHistoryResolvers.clear();
+    clearTimeout(this.reconnectTimer);
+
+    // Re-authenticate the same credential with the selected account flag.
+    if (this.ws && (
+      this.ws.readyState === WebSocket.OPEN ||
+      this.ws.readyState === WebSocket.CONNECTING
+    )) {
+      this.ws.close();
+    } else {
+      this.connect();
+    }
+    console.log(`[PocketOption] Account mode changed to ${nextMode}; reconnecting the shared session.`);
+    return true;
+  }
+
   formatAuthFrame() {
     if (!this.rawSsid) return null;
     const isDemo = this.accountMode === 'DEMO' ? 1 : 0;
