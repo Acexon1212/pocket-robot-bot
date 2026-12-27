@@ -118,15 +118,19 @@ class PocketOptionClient {
       return null;
     }
     const auth = packet[1];
-    if (Number(auth.isDemo) !== expectedDemo) {
-      console.warn('[PocketOption] Captured session account type does not match selected account mode; refusing to rewrite it.');
-      return null;
-    }
     if (typeof auth.session === 'string' && auth.session.length > 0) {
+      if (auth.isDemo === undefined || Number(auth.isDemo) !== expectedDemo) {
+        console.warn('[PocketOption] Legacy session account type is missing or does not match the selected account mode.');
+        return null;
+      }
       return { initFrame: null, authFrame: rawFrame.startsWith('42') ? rawFrame : `42["auth",${JSON.stringify(auth)}]` };
     }
     const token = typeof auth.sessionToken === 'string' ? auth.sessionToken
       : typeof auth.secret === 'string' ? auth.secret : null;
+    if (auth.isDemo !== undefined && Number(auth.isDemo) !== expectedDemo) {
+      console.warn('[PocketOption] Captured modern session account type does not match selected account mode; refusing to rewrite it.');
+      return null;
+    }
     const uid = auth.uid ?? auth.id;
     if (!token || uid === undefined || uid === null || String(uid).length === 0) {
       console.warn('[PocketOption] Captured auth frame is missing session/sessionToken or UID.');
