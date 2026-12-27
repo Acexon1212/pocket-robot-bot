@@ -201,7 +201,9 @@ class PocketOptionClient {
         const frame = raw.toString();
         // Log only protocol frame type/length; never log credentials or payload contents.
         const frameType = frame.startsWith('0') ? 'engine-open'
-          : frame.startsWith('40') ? 'namespace-connect'
+          : frame === '40' ? 'namespace-connect'
+          : frame === '41' ? 'namespace-disconnect'
+          : frame.startsWith('44') ? 'namespace-connect-error'
           : frame.startsWith('42') ? 'socket-event'
           : frame === '2' ? 'ping'
           : frame === '3' ? 'pong'
