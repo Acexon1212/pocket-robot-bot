@@ -9,10 +9,11 @@ const config = require('./config');
  * - Paper (simulated) or Live (openOrder) trade execution
  */
 class PocketOptionClient {
-  constructor(ssid, wsUrl, executionMode = 'paper') {
+  constructor(ssid, wsUrl, executionMode = 'paper', accountMode = 'DEMO') {
     this.rawSsid = (ssid || '').trim();
     this.wsUrl = wsUrl || config.POCKET_OPTION_WS_URL;
     this.executionMode = executionMode;
+    this.accountMode = accountMode === 'REAL' ? 'REAL' : 'DEMO';
     this.ws = null;
     this.connected = false;
     this.authenticated = false;
@@ -30,11 +31,34 @@ class PocketOptionClient {
 
   formatAuthFrame() {
     if (!this.rawSsid) return null;
-    if (this.rawSsid.startsWith('42[')) return this.rawSsid;
-    if (this.rawSsid.startsWith('{')) return `42["auth",${this.rawSsid}]`;
+    const isDemo = this.accountMode === 'DEMO' ? 1 : 0;
+
+    // Full Socket.IO auth frames and JSON payloads are normalized to the
+    // selected account type while preserving the supplied session/uid data.
+    if (this.rawSsid.startsWith('42[')) {
+      try {
+        const packet = JSON.parse(this.rawSsid.slice(2));
+        if (Array.isArray(packet) && packet[0] === 'auth' && packet[1] && typeof packet[1] === 'object') {
+          packet[1].isDemo = isDemo;
+          return `42${JSON.stringify(packet)}`;
+        }
+      } catch {
+        // Preserve provider-formatted frames that are not plain JSON.
+      }
+      return this.rawSsid;
+    }
+
+    if (this.rawSsid.startsWith('{')) {
+      const auth = JSON.parse(this.rawSsid);
+      auth.isDemo = isDemo;
+      return `42["auth",${JSON.stringify(auth)}]`;
+    }
+
+    // A bare session string has no UID. Keep the existing fallback shape,
+    // but make its account flag match this dedicated connection.
     return `42["auth",${JSON.stringify({
       session: this.rawSsid,
-      isDemo: 1,
+      isDemo,
       uid: 0,
       platform: 2,
     })}]`;
@@ -43,7 +67,7 @@ class PocketOptionClient {
   connect() {
     if (!this.hasSsid()) {
       console.log(
-        `[PocketOption] No POCKET_OPTION_SSID set — running in ${this.executionMode} mode with simulated feed.`
+        `[PocketOption:${this.accountMode}] SSID not set — this account connection is disabled.`
       );
       return;
     }
@@ -66,7 +90,7 @@ class PocketOptionClient {
 
       this.ws.on('open', () => {
         this.connected = true;
-        console.log('[PocketOption] WebSocket connected.');
+        console.log(`[PocketOption:${this.accountMode}] WebSocket connected.`);
       });
 
       this.ws.on('message', (raw) => this.handleMessage(raw.toString()));
@@ -74,7 +98,7 @@ class PocketOptionClient {
       this.ws.on('close', () => {
         this.connected = false;
         this.authenticated = false;
-        console.warn('[PocketOption] WebSocket closed. Reconnecting in 10s...');
+        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed. Reconnecting in 10s...`);
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this.connect(), 10000);
       });
@@ -106,12 +130,20 @@ class PocketOptionClient {
         const [event, data] = JSON.parse(msg.slice(2));
         if (event === 'successauth' || event === 'auth') {
           this.authenticated = true;
-          console.log('[PocketOption] Authenticated with SSID.');
+          console.log(`[PocketOption:${this.accountMode}] Authenticated with SSID.`);
         }
         if (event === 'successupdateBalance' || event === 'updateBalance') {
           if (typeof data?.balance === 'number') {
-            if (data.isDemo) this.demoBalance = data.balance;
-            else this.realBalance = data.balance;
+            const incomingMode = data.isDemo === undefined
+              ? this.accountMode
+              : (Number(data.isDemo) === 1 ? 'DEMO' : 'REAL');
+            if (incomingMode !== this.accountMode) {
+              console.warn(`[PocketOption:${this.accountMode}] Ignored balance update tagged for ${incomingMode}.`);
+            } else if (this.accountMode === 'DEMO') {
+              this.demoBalance = data.balance;
+            } else {
+              this.realBalance = data.balance;
+            }
           }
         }
         if ((event === 'loadHistoryPeriod' || event === 'history') && data) {
@@ -205,6 +237,10 @@ class PocketOptionClient {
    */
   async executeTrade({ asset, direction, amount, durationSeconds, isDemo, winRate, executionMode }) {
     const mode = (executionMode || this.executionMode || 'paper').toLowerCase();
+    const requestedAccount = isDemo ? 'DEMO' : 'REAL';
+    if (requestedAccount !== this.accountMode) {
+      throw new Error(`Account mismatch: ${requestedAccount} trade routed to ${this.accountMode} connection.`);
+    }
     const action = direction === 'UP' ? 'call' : 'put';
 
     if (
