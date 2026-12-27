@@ -21,6 +21,8 @@ module.exports = {
     '',
   // Empty by default: the client selects the correct regional endpoint for DEMO/REAL.
   POCKET_OPTION_WS_URL: process.env.POCKET_OPTION_WS_URL || '',
+  // Optional read-only OTC candle feed; key is stored only in Render env.
+  OTCHARTS_API_KEY: process.env.OTCHARTS_API_KEY || '',
   EXECUTION_MODE: (process.env.EXECUTION_MODE || 'paper').toLowerCase(),
   DEFAULT_TRADES_PER_SESSION: Number(process.env.DEFAULT_TRADES_PER_SESSION || 5),
   DEFAULT_MAX_STEPS: Number(process.env.DEFAULT_MAX_STEPS || 6),
