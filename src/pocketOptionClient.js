@@ -14,6 +14,13 @@ class PocketOptionClient {
     this.rawSsid = (ssid || '').trim();
     this.wsUrlOverride = wsUrl || '';
     this.wsUrl = this.wsUrlOverride || this.resolveWsUrl();
+    this.endpointIndex = 0;
+    this.demoEndpoints = [
+      { url: 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://p.finance' },
+      { url: 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://pocketoption.com' },
+      { url: 'wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://p.finance' },
+    ];
+    this.switchingEndpoint = false;
     this.executionMode = executionMode;
     this.accountMode = accountMode === 'REAL' ? 'REAL' : 'DEMO';
     this.ws = null;
@@ -30,10 +37,31 @@ class PocketOptionClient {
   }
 
   resolveWsUrl() {
-    if (this.accountMode === 'DEMO') {
-      return 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket';
-    }
+    if (this.accountMode === 'DEMO') return 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket';
     return 'wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket';
+  }
+
+  currentEndpoint() {
+    if (this.wsUrlOverride) return { url: this.wsUrlOverride, origin: 'https://pocketoption.com' };
+    if (this.accountMode === 'DEMO') return this.demoEndpoints[this.endpointIndex] || null;
+    return { url: this.resolveWsUrl(), origin: 'https://pocketoption.com' };
+  }
+
+  advanceDemoEndpoint(reason) {
+    if (this.accountMode !== 'DEMO' || this.wsUrlOverride) return false;
+    const nextIndex = this.endpointIndex + 1;
+    if (nextIndex >= this.demoEndpoints.length) {
+      this.authRejected = true;
+      console.error('[PocketOption:DEMO] All documented demo endpoint/origin combinations rejected authentication. No further retries will be made.');
+      return false;
+    }
+    this.endpointIndex = nextIndex;
+    this.authRejected = false;
+    this.switchingEndpoint = true;
+    console.warn(`[PocketOption:DEMO] ${reason}; trying documented demo endpoint ${nextIndex + 1}/${this.demoEndpoints.length}.`);
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) this.ws.close();
+    else { this.switchingEndpoint = false; this.connect(); }
+    return true;
   }
 
   hasSsid() {
@@ -48,6 +76,7 @@ class PocketOptionClient {
     if (nextMode === this.accountMode) return false;
 
     this.accountMode = nextMode;
+    this.endpointIndex = 0;
     this.wsUrl = this.wsUrlOverride || this.resolveWsUrl();
     this.authRejected = false;
     this.authenticated = false;
@@ -70,47 +99,51 @@ class PocketOptionClient {
     return true;
   }
 
-  formatAuthFrame() {
+  formatAuthFrames() {
     if (!this.rawSsid) return null;
     const expectedDemo = this.accountMode === 'DEMO' ? 1 : 0;
-
-    // A complete browser-captured Socket.IO auth frame is forwarded verbatim.
-    // Do not rename fields, drop optional flags, or rewrite isDemo: the broker
-    // may require fields added after this client was written.
-    if (this.rawSsid.startsWith('42')) {
-      try {
-        const packet = JSON.parse(this.rawSsid.slice(2));
-        const auth = Array.isArray(packet) && packet[0] === 'auth' ? packet[1] : null;
-        if (!auth || typeof auth !== 'object' || typeof auth.session !== 'string' || !auth.session) {
-          console.warn('[PocketOption] Rejected malformed captured auth frame (required fields unavailable).');
-          return null;
-        }
-        if (Number(auth.isDemo) !== expectedDemo) {
-          console.warn('[PocketOption] Captured session account type does not match selected account mode; refusing to rewrite it.');
-          return null;
-        }
-        return this.rawSsid;
-      } catch {
-        console.warn('[PocketOption] Captured auth frame is not valid JSON.');
+    let packet = null;
+    const rawFrame = this.rawSsid;
+    try {
+      if (rawFrame.startsWith('42')) {
+        packet = JSON.parse(rawFrame.slice(2));
+        if (!Array.isArray(packet) || packet[0] !== 'auth' || !packet[1] || typeof packet[1] !== 'object') return null;
+      } else if (rawFrame.startsWith('{')) packet = ['auth', JSON.parse(rawFrame)];
+      else {
+        console.warn('[PocketOption] Bare session value rejected; a complete captured auth frame is required.');
         return null;
       }
+    } catch {
+      console.warn('[PocketOption] Captured auth frame is not valid JSON.');
+      return null;
     }
-
-    // A bare JSON auth object is wrapped without changing any of its fields.
-    if (this.rawSsid.startsWith('{')) {
-      try {
-        const auth = JSON.parse(this.rawSsid);
-        if (!auth || typeof auth !== 'object' || typeof auth.session !== 'string' || !auth.session) return null;
-        if (Number(auth.isDemo) !== expectedDemo) return null;
-        return `42["auth",${JSON.stringify(auth)}]`;
-      } catch {
+    const auth = packet[1];
+    if (typeof auth.session === 'string' && auth.session.length > 0) {
+      if (auth.isDemo === undefined || Number(auth.isDemo) !== expectedDemo) {
+        console.warn('[PocketOption] Legacy session account type is missing or does not match the selected account mode.');
         return null;
       }
+      return { initFrame: null, authFrame: rawFrame.startsWith('42') ? rawFrame : `42["auth",${JSON.stringify(auth)}]` };
     }
-
-    // Never invent uid/platform values or convert sessionToken into session.
-    console.warn('[PocketOption] Bare session value rejected; a complete captured auth frame is required.');
-    return null;
+    const token = typeof auth.sessionToken === 'string' ? auth.sessionToken
+      : typeof auth.secret === 'string' ? auth.secret : null;
+    if (auth.isDemo !== undefined && Number(auth.isDemo) !== expectedDemo) {
+      console.warn('[PocketOption] Captured modern session account type does not match selected account mode; refusing to rewrite it.');
+      return null;
+    }
+    const uid = auth.uid ?? auth.id;
+    if (!token || uid === undefined || uid === null || String(uid).length === 0) {
+      console.warn('[PocketOption] Captured auth frame is missing session/sessionToken or UID.');
+      return null;
+    }
+    const currentUrl = this.accountMode === 'DEMO' ? 'cabinet/demo-quick-high-low' : 'cabinet/quick-high-low';
+    const modernAuth = { lang: 'en', isChart: 1, ...auth, sessionToken: token, currentUrl, uid: String(uid) };
+    const numericUid = Number(uid);
+    const init = { id: Number.isFinite(numericUid) ? numericUid : uid, secret: token };
+    return {
+      initFrame: `42["user_init",${JSON.stringify(init)}]`,
+      authFrame: `42["auth",${JSON.stringify(modernAuth)}]`,
+    };
   }
 
   connect() {
@@ -133,9 +166,12 @@ class PocketOptionClient {
     }
 
     try {
-      this.ws = new WebSocket(this.wsUrl, {
+      const endpoint = this.currentEndpoint();
+      if (!endpoint) { this.authRejected = true; console.error('[PocketOption] No broker endpoint is configured.'); return; }
+      this.wsUrl = endpoint.url;
+      this.ws = new WebSocket(endpoint.url, {
         headers: {
-          Origin: 'https://pocketoption.com',
+          Origin: endpoint.origin,
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         },
@@ -166,7 +202,8 @@ class PocketOptionClient {
       this.ws.on('close', (code, reason) => {
         this.connected = false;
         this.authenticated = false;
-        const delay = this.authRejected ? 0 : (this.switchingAccountMode ? 300 : 10000);
+        const delay = this.authRejected ? 0 : (this.switchingEndpoint || this.switchingAccountMode ? 300 : 10000);
+        this.switchingEndpoint = false;
         this.switchingAccountMode = false;
         console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}, reason length ${reason ? reason.length : 0}). Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
@@ -195,12 +232,12 @@ class PocketOptionClient {
       return;
     }
     if (msg.startsWith('40')) {
-      const authFrame = this.formatAuthFrame();
-      if (authFrame) {
+      const authFrames = this.formatAuthFrames();
+      if (authFrames) {
         // Safe diagnostics only: never log the session, UID, or payload values.
         let shape = { parseable: false, hasSession: false, hasUid: false, hasIsDemo: false, hasPlatform: false, isDemo: null };
         try {
-          const packet = authFrame.startsWith('42[') ? JSON.parse(authFrame.slice(2)) : null;
+          const packet = authFrames.authFrame.startsWith('42[') ? JSON.parse(authFrames.authFrame.slice(2)) : null;
           const auth = Array.isArray(packet) && packet[0] === 'auth' ? packet[1] : null;
           if (auth && typeof auth === 'object') {
             shape = {
@@ -216,35 +253,41 @@ class PocketOptionClient {
           // Keep diagnostics credential-free if parsing fails.
         }
         console.log(`[PocketOption:${this.accountMode}] Auth payload shape: ${JSON.stringify(shape)}.`);
-        this.sendRaw(authFrame);
+        if (authFrames.initFrame) this.sendRaw(authFrames.initFrame);
+        this.sendRaw(authFrames.authFrame);
       }
       return;
     }
     if (msg.startsWith('42')) {
       try {
         const [event, data] = JSON.parse(msg.slice(2));
-        if (event === 'NotAuthorized') {
-          this.authRejected = true;
+        if (event === 'NotAuthorized' || event === 'auth/error') {
           this.authenticated = false;
-          console.error(`[PocketOption:${this.accountMode}] Broker rejected the supplied session (NotAuthorized). Automatic reconnect stopped.`);
+          if (!this.advanceDemoEndpoint(`Broker rejected authentication (${event})`)) {
+            this.authRejected = true;
+            console.error(`[PocketOption:${this.accountMode}] Broker rejected the supplied session (${event}). Automatic reconnect stopped.`);
+          }
           return;
         }
         console.log(`[PocketOption:${this.accountMode}] Socket.IO event received: ${String(event).slice(0, 48)}.`);
-        if (event === 'successauth' || event === 'auth') {
+        if (event === 'successauth' || event === 'auth' || event === 'auth/success') {
           this.authenticated = true;
           console.log(`[PocketOption:${this.accountMode}] Authenticated with SSID.`);
+          this.sendRaw('42["ps"]');
         }
         if (event === 'successupdateBalance' || event === 'updateBalance') {
-          if (typeof data?.balance === 'number') {
+          this.authenticated = true;
+          const balance = typeof data === 'number' ? data : data?.balance;
+          if (typeof balance === 'number') {
             const incomingMode = data.isDemo === undefined
               ? this.accountMode
               : (Number(data.isDemo) === 1 ? 'DEMO' : 'REAL');
             if (incomingMode !== this.accountMode) {
               console.warn(`[PocketOption:${this.accountMode}] Ignored balance update tagged for ${incomingMode}.`);
             } else if (this.accountMode === 'DEMO') {
-              this.demoBalance = data.balance;
+              this.demoBalance = balance;
             } else {
-              this.realBalance = data.balance;
+              this.realBalance = balance;
             }
           }
         }
