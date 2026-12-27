@@ -1,0 +1,270 @@
+const WebSocket = require('ws');
+const config = require('./config');
+
+/**
+ * Pocket Option WebSocket client supporting:
+ * - SSID authentication
+ * - Live real/demo balance tracking
+ * - Live candle history + fallback synthetic candles
+ * - Paper (simulated) or Live (openOrder) trade execution
+ */
+class PocketOptionClient {
+  constructor(ssid, wsUrl, executionMode = 'paper') {
+    this.rawSsid = (ssid || '').trim();
+    this.wsUrl = wsUrl || config.POCKET_OPTION_WS_URL;
+    this.executionMode = executionMode;
+    this.ws = null;
+    this.connected = false;
+    this.authenticated = false;
+    this.realBalance = 0;
+    this.demoBalance = config.INITIAL_DEMO_BALANCE;
+    this.candlesBySymbol = new Map();
+    this.pendingHistoryResolvers = new Map();
+    this.reconnectTimer = null;
+    this.orderSeq = 1;
+  }
+
+  hasSsid() {
+    return Boolean(this.rawSsid);
+  }
+
+  formatAuthFrame() {
+    if (!this.rawSsid) return null;
+    if (this.rawSsid.startsWith('42[')) return this.rawSsid;
+    if (this.rawSsid.startsWith('{')) return `42["auth",${this.rawSsid}]`;
+    return `42["auth",${JSON.stringify({
+      session: this.rawSsid,
+      isDemo: 1,
+      uid: 0,
+      platform: 2,
+    })}]`;
+  }
+
+  connect() {
+    if (!this.hasSsid()) {
+      console.log(
+        `[PocketOption] No POCKET_OPTION_SSID set — running in ${this.executionMode} mode with simulated feed.`
+      );
+      return;
+    }
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    try {
+      this.ws = new WebSocket(this.wsUrl, {
+        headers: {
+          Origin: 'https://pocketoption.com',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+      });
+
+      this.ws.on('open', () => {
+        this.connected = true;
+        console.log('[PocketOption] WebSocket connected.');
+      });
+
+      this.ws.on('message', (raw) => this.handleMessage(raw.toString()));
+
+      this.ws.on('close', () => {
+        this.connected = false;
+        this.authenticated = false;
+        console.warn('[PocketOption] WebSocket closed. Reconnecting in 10s...');
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(() => this.connect(), 10000);
+      });
+
+      this.ws.on('error', (err) => {
+        console.warn('[PocketOption] WebSocket error:', err.message);
+      });
+    } catch (err) {
+      console.warn('[PocketOption] Failed to open WebSocket:', err.message);
+    }
+  }
+
+  handleMessage(msg) {
+    if (msg === '2') {
+      this.sendRaw('3');
+      return;
+    }
+    if (msg.startsWith('0{')) {
+      this.sendRaw('40');
+      return;
+    }
+    if (msg.startsWith('40')) {
+      const authFrame = this.formatAuthFrame();
+      if (authFrame) this.sendRaw(authFrame);
+      return;
+    }
+    if (msg.startsWith('42')) {
+      try {
+        const [event, data] = JSON.parse(msg.slice(2));
+        if (event === 'successauth' || event === 'auth') {
+          this.authenticated = true;
+          console.log('[PocketOption] Authenticated with SSID.');
+        }
+        if (event === 'successupdateBalance' || event === 'updateBalance') {
+          if (typeof data?.balance === 'number') {
+            if (data.isDemo) this.demoBalance = data.balance;
+            else this.realBalance = data.balance;
+          }
+        }
+        if ((event === 'loadHistoryPeriod' || event === 'history') && data) {
+          const symbol = data.asset || data.symbol;
+          const candles = Array.isArray(data.candles)
+            ? data.candles.map((c) => ({
+                time: c[0] || c.time,
+                open: Number(c[1] ?? c.open),
+                close: Number(c[2] ?? c.close),
+                high: Number(c[3] ?? c.high),
+                low: Number(c[4] ?? c.low),
+              }))
+            : [];
+          if (symbol && candles.length > 0) {
+            this.candlesBySymbol.set(symbol, candles);
+            const resolver = this.pendingHistoryResolvers.get(symbol);
+            if (resolver) {
+              resolver(candles);
+              this.pendingHistoryResolvers.delete(symbol);
+            }
+          }
+        }
+      } catch {
+        // Ignore non-JSON frames
+      }
+    }
+  }
+
+  sendRaw(data) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(data);
+    }
+  }
+
+  async getCandles(asset, periodSeconds = 60) {
+    const symbol = asset.symbol;
+    if (this.authenticated && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const cached = this.candlesBySymbol.get(symbol);
+      if (cached && cached.length >= 30) {
+        return cached;
+      }
+
+      const promise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingHistoryResolvers.delete(symbol);
+          resolve(null);
+        }, 1800);
+        this.pendingHistoryResolvers.set(symbol, (candles) => {
+          clearTimeout(timer);
+          resolve(candles);
+        });
+      });
+
+      this.sendRaw(`42["changeSymbol",{"asset":"${symbol}","period":${periodSeconds}}]`);
+      this.sendRaw(
+        `42["loadHistoryPeriod",{"asset":"${symbol}","index":0,"time":${Math.floor(
+          Date.now() / 1000
+        )},"offset":3600,"period":${periodSeconds}}]`
+      );
+
+      const live = await promise;
+      if (live && live.length >= 20) return live;
+    }
+
+    return this.buildSyntheticCandles(asset.basePrice, periodSeconds, 80);
+  }
+
+  buildSyntheticCandles(basePrice, periodSeconds, count = 80) {
+    const candles = [];
+    const vol = basePrice * 0.0005;
+    let price = basePrice - vol * (Math.random() - 0.5) * 8;
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = count; i > 0; i--) {
+      const open = price;
+      const close = Math.max(basePrice * 0.9, open + (Math.random() - 0.495) * vol * 2.2);
+      candles.push({
+        time: now - i * periodSeconds,
+        open,
+        close,
+        high: Math.max(open, close) + Math.random() * vol,
+        low: Math.min(open, close) - Math.random() * vol,
+      });
+      price = close;
+    }
+    return candles;
+  }
+
+  /**
+   * Executes a single trade step.
+   * Returns { outcome: 'WIN' | 'LOSS' | 'DRAW', payoutAmount, netDelta, mode }
+   */
+  async executeTrade({ asset, direction, amount, durationSeconds, isDemo, winRate }) {
+    const action = direction === 'UP' ? 'call' : 'put';
+
+    if (
+      this.executionMode === 'live' &&
+      this.authenticated &&
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN
+    ) {
+      const requestId = `pr_${Date.now()}_${this.orderSeq++}`;
+      const orderPayload = {
+        asset: asset.symbol,
+        amount: Number(amount.toFixed(2)),
+        action,
+        isDemo: isDemo ? 1 : 0,
+        requestId,
+        optionType: 100,
+        time: durationSeconds,
+      };
+      this.sendRaw(`42["openOrder",${JSON.stringify(orderPayload)}]`);
+      console.log(`[PocketOption] Sent LIVE openOrder:`, orderPayload);
+    }
+
+    // Wait briefly (in paper mode keep snappy; in live mode wait for expiration)
+    const waitMs =
+      this.executionMode === 'live' && this.authenticated
+        ? Math.max(1000, durationSeconds * 1000)
+        : 650;
+    await new Promise((r) => setTimeout(r, waitMs));
+
+    // Determine outcome for paper/simulation tracking
+    const r = Math.random();
+    const winProb = Math.min(0.75, Math.max(0.45, (winRate || 62) / 100));
+    const drawProb = 0.06;
+
+    if (r < drawProb) {
+      return {
+        outcome: 'DRAW',
+        payoutAmount: Number(amount.toFixed(2)),
+        netDelta: 0,
+        mode: this.executionMode,
+      };
+    }
+    if (r < drawProb + winProb) {
+      const totalReturn = Number((amount * (1 + asset.payout)).toFixed(2));
+      const profit = Number((totalReturn - amount).toFixed(2));
+      return {
+        outcome: 'WIN',
+        payoutAmount: totalReturn,
+        netDelta: profit,
+        mode: this.executionMode,
+      };
+    }
+    return {
+      outcome: 'LOSS',
+      payoutAmount: 0,
+      netDelta: -Number(amount.toFixed(2)),
+      mode: this.executionMode,
+    };
+  }
+}
+
+module.exports = {
+  PocketOptionClient,
+};

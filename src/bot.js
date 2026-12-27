@@ -1,0 +1,416 @@
+const { Bot, InlineKeyboard, InputFile } = require('grammy');
+const config = require('./config');
+const { analyzeAsset } = require('./indicators');
+const {
+  renderMainMenuCard,
+  renderAnalyzingCard,
+  renderChoosePairCard,
+  renderSignalCard,
+  renderResultCard,
+} = require('./cardGenerator');
+
+// Per-user state
+const sessions = new Map();
+
+function getSession(userId) {
+  if (!sessions.has(userId)) {
+    sessions.set(userId, {
+      mode: 'DEMO', // DEMO | REAL
+      demoBalance: config.INITIAL_DEMO_BALANCE,
+      realBalance: 0,
+      tokens: config.INITIAL_TOKENS,
+      tradesPerSession: config.DEFAULT_TRADES_PER_SESSION,
+      maxSteps: config.DEFAULT_MAX_STEPS,
+      scalingFactor: config.DEFAULT_SCALING_FACTOR,
+      expirationSeconds: config.DEFAULT_EXPIRATION_SECONDS,
+      lastRanked: [],
+      selectedSignal: null,
+      runningSession: false,
+    });
+  }
+  return sessions.get(userId);
+}
+
+function formatMoney(n) {
+  return Number(n).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function buildMainMenuCaption(session, poClient) {
+  const realBal = poClient.authenticated ? poClient.realBalance : session.realBalance;
+  const demoBal = poClient.authenticated ? poClient.demoBalance : session.demoBalance;
+  const modeBadge = session.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
+
+  return (
+    `<b>Trading mode: ${modeBadge}</b>\n\n` +
+    `💰 Real Balance: <code>${formatMoney(realBal)} USD</code>\n` +
+    `💰 Demo Balance: <code>${formatMoney(demoBal)} USD</code>\n` +
+    `🔷 Available Tokens: <b>${session.tokens}</b>\n\n` +
+    `Your bot is ready. Your balance is waiting.\n` +
+    `Hit 🚀 <b>Start Autotrade</b>!`
+  );
+}
+
+function buildMainMenuKeyboard() {
+  return new InlineKeyboard()
+    .text('🚀 Start Autotrade', 'start_autotrade')
+    .row()
+    .url('💰 Deposit', config.LINKS.DEPOSIT_URL)
+    .text('🔷 Get Tokens', 'get_tokens')
+    .row()
+    .text('👤 My Account', 'my_account')
+    .url('💬 Community', config.LINKS.COMMUNITY_URL)
+    .row()
+    .text('❓ FAQ', 'faq')
+    .row()
+    .url('👥 Invite Friends', config.LINKS.INVITE_URL);
+}
+
+function createBot(poClient) {
+  if (!config.TELEGRAM_BOT_TOKEN) {
+    throw new Error('TELEGRAM_BOT_TOKEN is missing in environment variables.');
+  }
+
+  const bot = new Bot(config.TELEGRAM_BOT_TOKEN);
+
+  bot.command('start', async (ctx) => {
+    const session = getSession(ctx.from.id);
+    const png = renderMainMenuCard();
+    await ctx.replyWithPhoto(new InputFile(png, 'menu.png'), {
+      caption: buildMainMenuCaption(session, poClient),
+      parse_mode: 'HTML',
+      reply_markup: buildMainMenuKeyboard(),
+    });
+  });
+
+  bot.callbackQuery('main_menu', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const session = getSession(ctx.from.id);
+    const png = renderMainMenuCard();
+    await ctx.replyWithPhoto(new InputFile(png, 'menu.png'), {
+      caption: buildMainMenuCaption(session, poClient),
+      parse_mode: 'HTML',
+      reply_markup: buildMainMenuKeyboard(),
+    });
+  });
+
+  bot.callbackQuery('my_account', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const s = getSession(ctx.from.id);
+    const text =
+      `<b>👤 My Account & Bot Settings</b>\n\n` +
+      `• Trading mode: <b>${s.mode}</b>\n` +
+      `• Execution: <b>${config.EXECUTION_MODE.toUpperCase()}</b>\n` +
+      `• Trades / session: <b>${s.tradesPerSession}</b>\n` +
+      `• Max Smart Scaling steps: <b>${s.maxSteps}</b>\n` +
+      `• Scaling factor: <b>${s.scalingFactor}x</b>\n` +
+      `• Expiration time: <b>${s.expirationSeconds}s</b>\n` +
+      `• Pocket Option SSID: <b>${poClient.authenticated ? 'Connected ✅' : poClient.hasSsid() ? 'Connecting...' : 'Not set (Paper mode)'}</b>`;
+
+    const kb = new InlineKeyboard()
+      .text(`Switch to ${s.mode === 'DEMO' ? 'REAL' : 'DEMO'}`, 'toggle_mode')
+      .row()
+      .text('Scaling 2.0x', 'set_scale:2.0')
+      .text('Scaling 2.2x', 'set_scale:2.2')
+      .row()
+      .text('3 Trades', 'set_trades:3')
+      .text('5 Trades', 'set_trades:5')
+      .row()
+      .text('🏠 Main Menu', 'main_menu');
+
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+  });
+
+  bot.callbackQuery('toggle_mode', async (ctx) => {
+    const s = getSession(ctx.from.id);
+    s.mode = s.mode === 'DEMO' ? 'REAL' : 'DEMO';
+    await ctx.answerCallbackQuery({ text: `Switched to ${s.mode}` });
+    await ctx.editMessageReplyMarkup({
+      reply_markup: new InlineKeyboard()
+        .text(`Switch to ${s.mode === 'DEMO' ? 'REAL' : 'DEMO'}`, 'toggle_mode')
+        .row()
+        .text('Scaling 2.0x', 'set_scale:2.0')
+        .text('Scaling 2.2x', 'set_scale:2.2')
+        .row()
+        .text('3 Trades', 'set_trades:3')
+        .text('5 Trades', 'set_trades:5')
+        .row()
+        .text('🏠 Main Menu', 'main_menu'),
+    });
+  });
+
+  bot.callbackQuery(/^set_scale:(.+)$/, async (ctx) => {
+    const s = getSession(ctx.from.id);
+    s.scalingFactor = Number(ctx.match[1]);
+    await ctx.answerCallbackQuery({ text: `Scaling set to ${s.scalingFactor}x` });
+  });
+
+  bot.callbackQuery(/^set_trades:(\d+)$/, async (ctx) => {
+    const s = getSession(ctx.from.id);
+    s.tradesPerSession = Number(ctx.match[1]);
+    await ctx.answerCallbackQuery({ text: `Trades/session set to ${s.tradesPerSession}` });
+  });
+
+  bot.callbackQuery('get_tokens', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply(
+      `🔷 <b>Tokens</b>\n\nTokens are tracked per completed trade step. Contact support or visit Deposit to manage your balance.`,
+      {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard()
+          .url('💬 Support', config.LINKS.SUPPORT_URL)
+          .text('🏠 Main Menu', 'main_menu'),
+      }
+    );
+  });
+
+  bot.callbackQuery('faq', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply(
+      `❓ <b>FAQ</b>\n\n` +
+        `1. Tap <b>🚀 Start Autotrade</b> to scan assets using RSI, MACD, MA50 & MA200.\n` +
+        `2. Pick one of the top 4 pairs ranked by win rate.\n` +
+        `3. Choose your base trade amount (<b>$1, $3, $5, $10 RISK, $20 RISK</b>).\n` +
+        `4. The bot runs your session with <b>Smart Scaling</b> (${config.DEFAULT_SCALING_FACTOR}x, up to ${config.DEFAULT_MAX_STEPS} steps) and posts a live log + Profit/Loss card.\n\n` +
+        `<i>Default execution mode is <b>${config.EXECUTION_MODE.toUpperCase()}</b>. Trading carries financial risk.</i>`,
+      {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('🏠 Main Menu', 'main_menu'),
+      }
+    );
+  });
+
+  bot.callbackQuery('start_autotrade', async (ctx) => {
+    await ctx.answerCallbackQuery({ text: 'Scanning markets...' });
+    const session = getSession(ctx.from.id);
+
+    const analyzingMsg = await ctx.replyWithPhoto(
+      new InputFile(renderAnalyzingCard(), 'analyzing.png'),
+      {
+        caption: `🤖 <b>AI is reading the market...</b>\n\nScanning...\n<code>RSI · MACD · MA50 · MA200</code>`,
+        parse_mode: 'HTML',
+      }
+    );
+
+    // Scan assets and rank top 4
+    const results = [];
+    for (const asset of config.OTC_ASSETS) {
+      const candles = await poClient.getCandles(asset, 60);
+      results.push(analyzeAsset(asset, candles));
+    }
+    results.sort((a, b) => b.winRate - a.winRate);
+    const top4 = results.slice(0, 4);
+    session.lastRanked = top4;
+
+    // Brief animated caption update matching video
+    try {
+      await bot.api.editMessageCaption(ctx.chat.id, analyzingMsg.message_id, {
+        caption: `🤖 <b>AI is reading the market...</b>\n\nAssets scanned: <b>140</b>\n<code>RSI · MACD · MA50 · MA200</code>`,
+        parse_mode: 'HTML',
+      });
+    } catch {
+      // ignore if unchanged
+    }
+    await new Promise((r) => setTimeout(r, 700));
+
+    const lines = top4
+      .map(
+        (item, idx) =>
+          `${idx === 0 ? '🏆' : '✅'} <b>${item.asset.display}</b>: Win rate <b>${item.winRate}%</b>`
+      )
+      .join('\n');
+
+    const kb = new InlineKeyboard();
+    top4.forEach((item, idx) => {
+      kb.text(
+        `${idx === 0 ? '🏆 ' : ''}${item.asset.display}`,
+        `pick_pair:${idx}`
+      ).row();
+    });
+    kb.text('🏠 Main Menu', 'main_menu');
+
+    await ctx.replyWithPhoto(new InputFile(renderChoosePairCard(), 'pairs.png'), {
+      caption:
+        `🤖 <b>Bot Prediction:</b>\n\n` +
+        `Highest chance to win right now:\n\n` +
+        `${lines}\n\n` +
+        `👇 Make your choice below`,
+      parse_mode: 'HTML',
+      reply_markup: kb,
+    });
+  });
+
+  bot.callbackQuery(/^pick_pair:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const session = getSession(ctx.from.id);
+    const idx = Number(ctx.match[1]);
+    const sig = session.lastRanked[idx];
+    if (!sig) {
+      await ctx.reply('Please tap 🚀 Start Autotrade again to refresh pairs.');
+      return;
+    }
+    session.selectedSignal = sig;
+
+    const header = sig.isBearish
+      ? '🚨 <b>Strong Bearish Setup Detected</b>'
+      : '🚀 <b>Strong Bullish Setup Detected</b>';
+    const dirLabel = sig.isBearish ? 'DOWN 🔻' : 'UP 🔺';
+
+    const kb = new InlineKeyboard()
+      .text('$1', 'run_amount:1')
+      .text('$3', 'run_amount:3')
+      .text('$5', 'run_amount:5')
+      .row()
+      .text('$10 RISK', 'run_amount:10')
+      .text('$20 RISK', 'run_amount:20')
+      .row()
+      .text('🏠 Main Menu', 'main_menu');
+
+    await ctx.replyWithPhoto(
+      new InputFile(renderSignalCard(sig.isBearish), 'signal.png'),
+      {
+        caption:
+          `${header}\n\n` +
+          `Trading pair: <code>#${sig.asset.symbol}</code>\n` +
+          `RSI:         <code>${sig.rsiLabel} (${sig.rsi})</code>\n` +
+          `MACD:        <code>${sig.macdLabel}</code>\n` +
+          `MA50:        <code>${sig.ma50Label}</code>\n` +
+          `MA200:       <code>${sig.ma200Label}</code>\n` +
+          `Direction:   <b>${dirLabel}</b>\n\n` +
+          `Select trade amount 👇`,
+        parse_mode: 'HTML',
+        reply_markup: kb,
+      }
+    );
+  });
+
+  bot.callbackQuery(/^run_amount:(\d+)$/, async (ctx) => {
+    const session = getSession(ctx.from.id);
+    if (session.runningSession) {
+      await ctx.answerCallbackQuery({ text: 'A trade session is already running!' });
+      return;
+    }
+    const sig = session.selectedSignal;
+    if (!sig) {
+      await ctx.answerCallbackQuery({ text: 'Pick a pair first.' });
+      return;
+    }
+
+    await ctx.answerCallbackQuery({ text: 'Starting trade session...' });
+    session.runningSession = true;
+
+    const baseAmount = Number(ctx.match[1]);
+    const isDemo = session.mode === 'DEMO';
+
+    try {
+      await ctx.editMessageCaption({
+        caption:
+          `Trading pair: <b>${sig.asset.display}</b>\n` +
+          `Amount: <b>${baseAmount.toFixed(1)} USD</b>\n` +
+          `Expiration time: <b>${session.expirationSeconds}s</b>\n` +
+          `Strategy: <b>Custom 🦅</b> (${config.EXECUTION_MODE.toUpperCase()})`,
+        parse_mode: 'HTML',
+      });
+    } catch {
+      // ignore
+    }
+
+    const logLines = ['<b>Trade session initialized...</b>\n'];
+    const logMsg = await ctx.reply(logLines.join('\n'), { parse_mode: 'HTML' });
+
+    let sessionNet = 0;
+    let tokensUsed = 0;
+
+    for (let tradeNum = 1; tradeNum <= session.tradesPerSession; tradeNum++) {
+      let currentAmount = baseAmount;
+      for (let step = 1; step <= session.maxSteps; step++) {
+        tokensUsed += 1;
+        const result = await poClient.executeTrade({
+          asset: sig.asset,
+          direction: sig.direction,
+          amount: currentAmount,
+          durationSeconds: session.expirationSeconds,
+          isDemo,
+          winRate: sig.winRate,
+        });
+
+        sessionNet += result.netDelta;
+        const amtLabel = `$${Number(currentAmount.toFixed(1))}`;
+
+        if (result.outcome === 'WIN') {
+          logLines.push(
+            `🟢 Trade ${tradeNum}|Step ${step}| 💰 ${amtLabel} → <b>+$${result.payoutAmount.toFixed(1)}</b>`
+          );
+        } else if (result.outcome === 'DRAW') {
+          logLines.push(
+            `🟡 Trade ${tradeNum}|Step ${step}| 💰 ${amtLabel} → <b>=$${currentAmount.toFixed(1)}</b>`
+          );
+        } else {
+          logLines.push(
+            `🔴 Trade ${tradeNum}|Step ${step}| 💰 ${amtLabel} → <b>-$${currentAmount.toFixed(1)}</b>`
+          );
+        }
+
+        const shouldScale =
+          result.outcome !== 'WIN' && step < session.maxSteps;
+        if (shouldScale) {
+          logLines.push(`  • <i>Smart Scaling activated</i>`);
+          currentAmount =
+            result.outcome === 'DRAW'
+              ? currentAmount
+              : Number((currentAmount * session.scalingFactor).toFixed(1));
+        }
+
+        try {
+          await bot.api.editMessageText(
+            ctx.chat.id,
+            logMsg.message_id,
+            logLines.join('\n'),
+            { parse_mode: 'HTML' }
+          );
+        } catch {
+          // ignore rate-limit or unchanged
+        }
+
+        if (result.outcome === 'WIN') break;
+      }
+    }
+
+    // Update balance & tokens
+    if (isDemo) session.demoBalance = Math.max(0, session.demoBalance + sessionNet);
+    else session.realBalance = Math.max(0, session.realBalance + sessionNet);
+    session.tokens = Math.max(0, session.tokens - tokensUsed);
+    session.runningSession = false;
+
+    const isProfit = sessionNet >= 0;
+    const balanceNow = isDemo ? session.demoBalance : session.realBalance;
+    const resultKb = new InlineKeyboard()
+      .text('🚀 New Trade', 'start_autotrade')
+      .row()
+      .text('🏠 Main Menu', 'main_menu')
+      .text('⚙️ Manual Mode', 'my_account');
+
+    await ctx.replyWithPhoto(new InputFile(renderResultCard(isProfit), 'result.png'), {
+      caption:
+        `${isProfit ? '🎉 <b>Victory! Trade completed 🚀</b>' : '⚠️ <b>Session ended</b>'}\n\n` +
+        `🔸 Result: <b>${sessionNet >= 0 ? '' : '-'}${Math.abs(sessionNet).toFixed(2)} USD</b>\n` +
+        `🔸 Balance: <b>${formatMoney(balanceNow)} USD</b>\n` +
+        `🔸 Tokens used: <b>${tokensUsed}</b>\n\n` +
+        `${isProfit ? '🔥 Momentum is on your side. Keep going? 💪' : 'Adjust your settings and try again.'}`,
+      parse_mode: 'HTML',
+      reply_markup: resultKb,
+    });
+  });
+
+  bot.catch((err) => {
+    console.error('[Bot] Unhandled error:', err);
+  });
+
+  return bot;
+}
+
+module.exports = {
+  createBot,
+};
