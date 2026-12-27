@@ -1,5 +1,6 @@
 const WebSocket = require('ws');
 const config = require('./config');
+const { fetchPocketOptionCandles } = require('./marketDataClient');
 
 /**
  * Pocket Option WebSocket client supporting:
@@ -311,7 +312,13 @@ class PocketOptionClient {
 
     // No fabricated candles: callers must treat missing broker history as
     // unavailable market data rather than analysing random synthetic prices.
-    return null;
+    // Independent read-only Pocket Option OTC feed; it does not use the broker SSID.
+    const externalCandles = await fetchPocketOptionCandles(
+      config.OTCHARTS_API_KEY,
+      symbol,
+      periodSeconds
+    );
+    return externalCandles;
   }
 
   buildSyntheticCandles(basePrice, periodSeconds, count = 80) {
