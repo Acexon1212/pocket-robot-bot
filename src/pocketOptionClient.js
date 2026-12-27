@@ -16,8 +16,10 @@ class PocketOptionClient {
     this.wsUrl = this.wsUrlOverride || this.resolveWsUrl();
     this.endpointIndex = 0;
     this.demoEndpoints = [
+      { url: 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://m.pocketoption.com' },
       { url: 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://p.finance' },
       { url: 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://pocketoption.com' },
+      { url: 'wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://m.pocketoption.com' },
       { url: 'wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://p.finance' },
     ];
     this.switchingEndpoint = false;
