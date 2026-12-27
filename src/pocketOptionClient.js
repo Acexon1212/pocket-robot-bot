@@ -132,20 +132,39 @@ class PocketOptionClient {
         console.log(`[PocketOption:${this.accountMode}] WebSocket connected.`);
       });
 
-      this.ws.on('message', (raw) => this.handleMessage(raw.toString()));
+      this.ws.on('upgrade', (response) => {
+        console.log(`[PocketOption:${this.accountMode}] Upgrade accepted (HTTP ${response.statusCode || 'unknown'}).`);
+      });
 
-      this.ws.on('close', (code) => {
+      this.ws.on('message', (raw) => {
+        const frame = raw.toString();
+        // Log only protocol frame type/length; never log credentials or payload contents.
+        const frameType = frame.startsWith('0') ? 'engine-open'
+          : frame.startsWith('40') ? 'namespace-connect'
+          : frame.startsWith('42') ? 'socket-event'
+          : frame === '2' ? 'ping'
+          : frame === '3' ? 'pong'
+          : 'other';
+        console.log(`[PocketOption:${this.accountMode}] Received ${frameType} frame (${frame.length} chars).`);
+        this.handleMessage(frame);
+      });
+
+      this.ws.on('close', (code, reason) => {
         this.connected = false;
         this.authenticated = false;
         const delay = this.switchingAccountMode ? 300 : 10000;
         this.switchingAccountMode = false;
-        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}). Reconnecting in ${delay}ms...`);
+        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}, reason length ${reason ? reason.length : 0}). Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this.connect(), delay);
       });
 
+      this.ws.on('unexpected-response', (_request, response) => {
+        console.warn(`[PocketOption:${this.accountMode}] Handshake rejected (HTTP ${response.statusCode || 'unknown'}).`);
+      });
+
       this.ws.on('error', (err) => {
-        console.warn('[PocketOption] WebSocket error:', err.message);
+        console.warn(`[PocketOption:${this.accountMode}] WebSocket error (${err.code || 'no-code'}): ${err.message}`);
       });
     } catch (err) {
       console.warn('[PocketOption] Failed to open WebSocket:', err.message);
