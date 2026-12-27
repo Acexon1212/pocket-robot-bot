@@ -68,6 +68,12 @@ class PocketOptionClient {
       try {
         const packet = JSON.parse(this.rawSsid.slice(2));
         if (Array.isArray(packet) && packet[0] === 'auth' && packet[1] && typeof packet[1] === 'object') {
+          // Pocket Option's auth event expects the credential under "session".
+          // Some copied auth frames label the same credential "sessionToken".
+          if (!packet[1].session && packet[1].sessionToken) {
+            packet[1].session = packet[1].sessionToken;
+          }
+          delete packet[1].sessionToken;
           packet[1].isDemo = isDemo;
           return `42${JSON.stringify(packet)}`;
         }
@@ -79,6 +85,10 @@ class PocketOptionClient {
 
     if (this.rawSsid.startsWith('{')) {
       const auth = JSON.parse(this.rawSsid);
+      if (!auth.session && auth.sessionToken) {
+        auth.session = auth.sessionToken;
+      }
+      delete auth.sessionToken;
       auth.isDemo = isDemo;
       return `42["auth",${JSON.stringify(auth)}]`;
     }
