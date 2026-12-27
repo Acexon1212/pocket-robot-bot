@@ -41,10 +41,6 @@ class PocketOptionClient {
 
   setAccountMode(mode) {
     const nextMode = mode === 'REAL' ? 'REAL' : 'DEMO';
-    if (this.authRejected) {
-      console.warn(`[PocketOption:${this.accountMode}] Reconnect paused because the server rejected authentication. Switch mode or restart after correcting the session.`);
-      return;
-    }
     if (!this.hasSsid()) {
       throw new Error('Pocket Option session is not configured.');
     }
@@ -119,6 +115,10 @@ class PocketOptionClient {
   }
 
   connect() {
+    if (this.authRejected) {
+      console.warn(`[PocketOption:${this.accountMode}] Reconnect paused because the server rejected authentication. Correct the session before reconnecting.`);
+      return;
+    }
     if (!this.hasSsid()) {
       console.log(
         `[PocketOption:${this.accountMode}] SSID not set — this account connection is disabled.`
