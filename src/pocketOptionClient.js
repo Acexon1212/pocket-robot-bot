@@ -136,7 +136,8 @@ class PocketOptionClient {
         console.warn('[PocketOption] Legacy session account type is missing or does not match the selected account mode.');
         return null;
       }
-      return { initFrame: null, authFrame: rawFrame.startsWith('42') ? rawFrame : `42["auth",${JSON.stringify(auth)}]` };
+      if (auth.isOptimized === undefined) auth.isOptimized = true;
+      return { initFrame: null, authFrame: `42["auth",${JSON.stringify(auth)}]` };
     }
     const token = typeof auth.sessionToken === 'string' ? auth.sessionToken
       : typeof auth.secret === 'string' ? auth.secret : null;
