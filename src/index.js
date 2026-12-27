@@ -5,22 +5,19 @@ const { PocketOptionClient } = require('./pocketOptionClient');
 const { createBot } = require('./bot');
 
 async function main() {
+  const sharedAccountClient = new PocketOptionClient(
+    config.POCKET_OPTION_SSID,
+    config.POCKET_OPTION_WS_URL,
+    config.EXECUTION_MODE,
+    'DEMO'
+  );
+  // Both UI modes point to one session. setAccountMode() reconnects it with
+  // the selected isDemo flag; it does not create a second authenticated session.
   const accountClients = {
-    DEMO: new PocketOptionClient(
-      config.POCKET_OPTION_DEMO_SSID,
-      config.POCKET_OPTION_WS_URL,
-      config.EXECUTION_MODE,
-      'DEMO'
-    ),
-    REAL: new PocketOptionClient(
-      config.POCKET_OPTION_REAL_SSID,
-      config.POCKET_OPTION_WS_URL,
-      config.EXECUTION_MODE,
-      'REAL'
-    ),
+    DEMO: sharedAccountClient,
+    REAL: sharedAccountClient,
   };
-  accountClients.DEMO.connect();
-  accountClients.REAL.connect();
+  sharedAccountClient.connect();
 
   const bot = createBot(accountClients);
 
@@ -33,14 +30,10 @@ async function main() {
       bot: config.BOT_NAME,
       executionMode: config.EXECUTION_MODE,
       pocketOption: {
-        demo: {
-          connected: accountClients.DEMO.connected,
-          authenticated: accountClients.DEMO.authenticated,
-        },
-        real: {
-          connected: accountClients.REAL.connected,
-          authenticated: accountClients.REAL.authenticated,
-        },
+        accountMode: sharedAccountClient.accountMode,
+        connected: sharedAccountClient.connected,
+        authenticated: sharedAccountClient.authenticated,
+        sessionConfigured: sharedAccountClient.hasSsid(),
       },
     });
   });
