@@ -21,6 +21,7 @@ class PocketOptionClient {
       { url: 'wss://try-demo-eu.po.market/socket.io/?EIO=4&transport=websocket', origin: 'https://p.finance' },
     ];
     this.switchingEndpoint = false;
+    this.authTimer = null;
     this.executionMode = executionMode;
     this.accountMode = accountMode === 'REAL' ? 'REAL' : 'DEMO';
     this.ws = null;
@@ -93,6 +94,7 @@ class PocketOptionClient {
     for (const resolve of this.pendingHistoryResolvers.values()) resolve(null);
     this.pendingHistoryResolvers.clear();
     clearTimeout(this.reconnectTimer);
+    clearTimeout(this.authTimer);
 
     // Re-authenticate the same credential with the selected account flag.
     if (this.ws && (
@@ -214,6 +216,8 @@ class PocketOptionClient {
         const delay = this.authRejected ? 0 : (this.switchingEndpoint || this.switchingAccountMode ? 300 : 10000);
         this.switchingEndpoint = false;
         this.switchingAccountMode = false;
+        clearTimeout(this.authTimer);
+        this.authTimer = null;
         console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}, reason length ${reason ? reason.length : 0}). Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
         if (!this.authRejected) this.reconnectTimer = setTimeout(() => this.connect(), delay);
@@ -264,6 +268,14 @@ class PocketOptionClient {
         console.log(`[PocketOption:${this.accountMode}] Auth payload shape: ${JSON.stringify(shape)}.`);
         if (authFrames.initFrame) this.sendRaw(authFrames.initFrame);
         this.sendRaw(authFrames.authFrame);
+        clearTimeout(this.authTimer);
+        this.authTimer = setTimeout(() => {
+          if (this.authenticated || this.authRejected) return;
+          if (!this.advanceDemoEndpoint('No authentication response within 12 seconds')) {
+            this.authRejected = true;
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.close();
+          }
+        }, 12000);
       }
       return;
     }
@@ -281,11 +293,15 @@ class PocketOptionClient {
         console.log(`[PocketOption:${this.accountMode}] Socket.IO event received: ${String(event).slice(0, 48)}.`);
         if (event === 'successauth' || event === 'auth' || event === 'auth/success') {
           this.authenticated = true;
+          clearTimeout(this.authTimer);
+          this.authTimer = null;
           console.log(`[PocketOption:${this.accountMode}] Authenticated with SSID.`);
           this.sendRaw('42["ps"]');
         }
         if (event === 'successupdateBalance' || event === 'updateBalance') {
           this.authenticated = true;
+          clearTimeout(this.authTimer);
+          this.authTimer = null;
           const balance = typeof data === 'number' ? data : data?.balance;
           if (typeof balance === 'number') {
             const incomingMode = data.isDemo === undefined
