@@ -16,6 +16,7 @@ function getSession(userId) {
   if (!sessions.has(userId)) {
     sessions.set(userId, {
       mode: 'DEMO', // DEMO | REAL
+      executionMode: config.EXECUTION_MODE, // paper | live
       demoBalance: config.INITIAL_DEMO_BALANCE,
       realBalance: 0,
       tokens: config.INITIAL_TOKENS,
@@ -68,6 +69,46 @@ function buildMainMenuKeyboard() {
     .url('👥 Invite Friends', config.LINKS.INVITE_URL);
 }
 
+function buildSettingsView(s, poClient) {
+  const realBal = poClient.authenticated ? poClient.realBalance : s.realBalance;
+  const demoBal = poClient.authenticated ? poClient.demoBalance : s.demoBalance;
+  const activeBal = s.mode === 'REAL' ? realBal : demoBal;
+  const modeBadge = s.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
+  const execBadge = s.executionMode === 'live' ? 'LIVE 🔴 (Real WS Orders)' : 'PAPER 🟢 (Safe Simulation)';
+
+  const text =
+    `<b>👤 My Account & Bot Settings</b>\n\n` +
+    `💰 <b>Real Balance:</b> <code>${formatMoney(realBal)} USD</code>\n` +
+    `💰 <b>Demo Balance:</b> <code>${formatMoney(demoBal)} USD</code>\n` +
+    `💵 <b>Active (${s.mode}):</b> <code>${formatMoney(activeBal)} USD</code>\n` +
+    `🔷 <b>Tokens:</b> <b>${s.tokens}</b>\n\n` +
+    `• Trading mode: <b>${modeBadge}</b>\n` +
+    `• Execution mode: <b>${execBadge}</b>\n` +
+    `• Trades / session: <b>${s.tradesPerSession}</b>\n` +
+    `• Max Smart Scaling steps: <b>${s.maxSteps}</b>\n` +
+    `• Scaling factor: <b>${s.scalingFactor}x</b>\n` +
+    `• Expiration time: <b>${s.expirationSeconds}s</b>\n` +
+    `• Pocket Option SSID: <b>${poClient.authenticated ? 'Connected ✅' : poClient.hasSsid() ? 'Connecting...' : 'Not set (Paper mode)'}</b>`;
+
+  const kb = new InlineKeyboard()
+    .text(`Switch Account: ${s.mode === 'DEMO' ? 'REAL 🟢' : 'DEMO 🟡'}`, 'toggle_mode')
+    .row()
+    .text(
+      `Execution: ${s.executionMode === 'live' ? 'PAPER 🟢' : 'LIVE 🔴'}`,
+      'toggle_exec_mode'
+    )
+    .row()
+    .text('Scaling 2.0x', 'set_scale:2.0')
+    .text('Scaling 2.2x', 'set_scale:2.2')
+    .row()
+    .text('3 Trades', 'set_trades:3')
+    .text('5 Trades', 'set_trades:5')
+    .row()
+    .text('🏠 Main Menu', 'main_menu');
+
+  return { text, kb };
+}
+
 function createBot(poClient) {
   if (!config.TELEGRAM_BOT_TOKEN) {
     throw new Error('TELEGRAM_BOT_TOKEN is missing in environment variables.');
@@ -99,58 +140,58 @@ function createBot(poClient) {
   bot.callbackQuery('my_account', async (ctx) => {
     await ctx.answerCallbackQuery();
     const s = getSession(ctx.from.id);
-    const text =
-      `<b>👤 My Account & Bot Settings</b>\n\n` +
-      `• Trading mode: <b>${s.mode}</b>\n` +
-      `• Execution: <b>${config.EXECUTION_MODE.toUpperCase()}</b>\n` +
-      `• Trades / session: <b>${s.tradesPerSession}</b>\n` +
-      `• Max Smart Scaling steps: <b>${s.maxSteps}</b>\n` +
-      `• Scaling factor: <b>${s.scalingFactor}x</b>\n` +
-      `• Expiration time: <b>${s.expirationSeconds}s</b>\n` +
-      `• Pocket Option SSID: <b>${poClient.authenticated ? 'Connected ✅' : poClient.hasSsid() ? 'Connecting...' : 'Not set (Paper mode)'}</b>`;
-
-    const kb = new InlineKeyboard()
-      .text(`Switch to ${s.mode === 'DEMO' ? 'REAL' : 'DEMO'}`, 'toggle_mode')
-      .row()
-      .text('Scaling 2.0x', 'set_scale:2.0')
-      .text('Scaling 2.2x', 'set_scale:2.2')
-      .row()
-      .text('3 Trades', 'set_trades:3')
-      .text('5 Trades', 'set_trades:5')
-      .row()
-      .text('🏠 Main Menu', 'main_menu');
-
+    const { text, kb } = buildSettingsView(s, poClient);
     await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
   });
 
   bot.callbackQuery('toggle_mode', async (ctx) => {
     const s = getSession(ctx.from.id);
     s.mode = s.mode === 'DEMO' ? 'REAL' : 'DEMO';
-    await ctx.answerCallbackQuery({ text: `Switched to ${s.mode}` });
-    await ctx.editMessageReplyMarkup({
-      reply_markup: new InlineKeyboard()
-        .text(`Switch to ${s.mode === 'DEMO' ? 'REAL' : 'DEMO'}`, 'toggle_mode')
-        .row()
-        .text('Scaling 2.0x', 'set_scale:2.0')
-        .text('Scaling 2.2x', 'set_scale:2.2')
-        .row()
-        .text('3 Trades', 'set_trades:3')
-        .text('5 Trades', 'set_trades:5')
-        .row()
-        .text('🏠 Main Menu', 'main_menu'),
+    await ctx.answerCallbackQuery({ text: `Account mode: ${s.mode}` });
+    const { text, kb } = buildSettingsView(s, poClient);
+    try {
+      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
+    } catch {
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+    }
+  });
+
+  bot.callbackQuery('toggle_exec_mode', async (ctx) => {
+    const s = getSession(ctx.from.id);
+    s.executionMode = s.executionMode === 'live' ? 'paper' : 'live';
+    await ctx.answerCallbackQuery({
+      text: `Execution mode: ${s.executionMode.toUpperCase()}`,
     });
+    const { text, kb } = buildSettingsView(s, poClient);
+    try {
+      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
+    } catch {
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+    }
   });
 
   bot.callbackQuery(/^set_scale:(.+)$/, async (ctx) => {
     const s = getSession(ctx.from.id);
     s.scalingFactor = Number(ctx.match[1]);
     await ctx.answerCallbackQuery({ text: `Scaling set to ${s.scalingFactor}x` });
+    const { text, kb } = buildSettingsView(s, poClient);
+    try {
+      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
+    } catch {
+      // ignore unchanged
+    }
   });
 
   bot.callbackQuery(/^set_trades:(\d+)$/, async (ctx) => {
     const s = getSession(ctx.from.id);
     s.tradesPerSession = Number(ctx.match[1]);
     await ctx.answerCallbackQuery({ text: `Trades/session set to ${s.tradesPerSession}` });
+    const { text, kb } = buildSettingsView(s, poClient);
+    try {
+      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
+    } catch {
+      // ignore unchanged
+    }
   });
 
   bot.callbackQuery('get_tokens', async (ctx) => {
@@ -310,7 +351,7 @@ function createBot(poClient) {
           `Trading pair: <b>${sig.asset.display}</b>\n` +
           `Amount: <b>${baseAmount.toFixed(1)} USD</b>\n` +
           `Expiration time: <b>${session.expirationSeconds}s</b>\n` +
-          `Strategy: <b>Custom 🦅</b> (${config.EXECUTION_MODE.toUpperCase()})`,
+          `Strategy: <b>Custom 🦅</b> (${session.executionMode.toUpperCase()} / ${session.mode})`,
         parse_mode: 'HTML',
       });
     } catch {
@@ -334,6 +375,7 @@ function createBot(poClient) {
           durationSeconds: session.expirationSeconds,
           isDemo,
           winRate: sig.winRate,
+          executionMode: session.executionMode,
         });
 
         sessionNet += result.netDelta;

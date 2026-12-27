@@ -203,11 +203,12 @@ class PocketOptionClient {
    * Executes a single trade step.
    * Returns { outcome: 'WIN' | 'LOSS' | 'DRAW', payoutAmount, netDelta, mode }
    */
-  async executeTrade({ asset, direction, amount, durationSeconds, isDemo, winRate }) {
+  async executeTrade({ asset, direction, amount, durationSeconds, isDemo, winRate, executionMode }) {
+    const mode = (executionMode || this.executionMode || 'paper').toLowerCase();
     const action = direction === 'UP' ? 'call' : 'put';
 
     if (
-      this.executionMode === 'live' &&
+      mode === 'live' &&
       this.authenticated &&
       this.ws &&
       this.ws.readyState === WebSocket.OPEN
@@ -228,7 +229,7 @@ class PocketOptionClient {
 
     // Wait briefly (in paper mode keep snappy; in live mode wait for expiration)
     const waitMs =
-      this.executionMode === 'live' && this.authenticated
+      mode === 'live' && this.authenticated
         ? Math.max(1000, durationSeconds * 1000)
         : 650;
     await new Promise((r) => setTimeout(r, waitMs));
@@ -243,7 +244,7 @@ class PocketOptionClient {
         outcome: 'DRAW',
         payoutAmount: Number(amount.toFixed(2)),
         netDelta: 0,
-        mode: this.executionMode,
+        mode,
       };
     }
     if (r < drawProb + winProb) {
@@ -253,14 +254,14 @@ class PocketOptionClient {
         outcome: 'WIN',
         payoutAmount: totalReturn,
         netDelta: profit,
-        mode: this.executionMode,
+        mode,
       };
     }
     return {
       outcome: 'LOSS',
       payoutAmount: 0,
       netDelta: -Number(amount.toFixed(2)),
-      mode: this.executionMode,
+      mode,
     };
   }
 }
