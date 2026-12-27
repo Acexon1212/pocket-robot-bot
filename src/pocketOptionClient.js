@@ -197,7 +197,28 @@ class PocketOptionClient {
     }
     if (msg.startsWith('40')) {
       const authFrame = this.formatAuthFrame();
-      if (authFrame) this.sendRaw(authFrame);
+      if (authFrame) {
+        // Safe diagnostics only: never log the session, UID, or payload values.
+        let shape = { parseable: false, hasSession: false, hasUid: false, hasIsDemo: false, hasPlatform: false, isDemo: null };
+        try {
+          const packet = authFrame.startsWith('42[') ? JSON.parse(authFrame.slice(2)) : null;
+          const auth = Array.isArray(packet) && packet[0] === 'auth' ? packet[1] : null;
+          if (auth && typeof auth === 'object') {
+            shape = {
+              parseable: true,
+              hasSession: typeof auth.session === 'string' && auth.session.length > 0,
+              hasUid: auth.uid !== undefined && auth.uid !== null && String(auth.uid).length > 0,
+              hasIsDemo: auth.isDemo !== undefined,
+              hasPlatform: auth.platform !== undefined,
+              isDemo: auth.isDemo === 1 || auth.isDemo === '1' ? 1 : auth.isDemo === 0 || auth.isDemo === '0' ? 0 : 'unexpected',
+            };
+          }
+        } catch {
+          // Keep diagnostics credential-free if parsing fails.
+        }
+        console.log(`[PocketOption:${this.accountMode}] Auth payload shape: ${JSON.stringify(shape)}.`);
+        this.sendRaw(authFrame);
+      }
       return;
     }
     if (msg.startsWith('42')) {
