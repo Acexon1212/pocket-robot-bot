@@ -41,24 +41,33 @@ class PocketOptionClient {
     return 'wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket';
   }
 
+  demoEndpointCandidates() {
+    const candidates = [...this.demoEndpoints];
+    if (this.wsUrlOverride) {
+      candidates.unshift({ url: this.wsUrlOverride, origin: 'https://pocketoption.com' });
+    }
+    return candidates;
+  }
+
   currentEndpoint() {
+    if (this.accountMode === 'DEMO') return this.demoEndpointCandidates()[this.endpointIndex] || null;
     if (this.wsUrlOverride) return { url: this.wsUrlOverride, origin: 'https://pocketoption.com' };
-    if (this.accountMode === 'DEMO') return this.demoEndpoints[this.endpointIndex] || null;
     return { url: this.resolveWsUrl(), origin: 'https://pocketoption.com' };
   }
 
   advanceDemoEndpoint(reason) {
-    if (this.accountMode !== 'DEMO' || this.wsUrlOverride) return false;
+    if (this.accountMode !== 'DEMO') return false;
+    const candidates = this.demoEndpointCandidates();
     const nextIndex = this.endpointIndex + 1;
-    if (nextIndex >= this.demoEndpoints.length) {
+    if (nextIndex >= candidates.length) {
       this.authRejected = true;
-      console.error('[PocketOption:DEMO] All documented demo endpoint/origin combinations rejected authentication. No further retries will be made.');
+      console.error('[PocketOption:DEMO] All configured and documented demo endpoint/origin combinations rejected authentication. No further retries will be made.');
       return false;
     }
     this.endpointIndex = nextIndex;
     this.authRejected = false;
     this.switchingEndpoint = true;
-    console.warn(`[PocketOption:DEMO] ${reason}; trying documented demo endpoint ${nextIndex + 1}/${this.demoEndpoints.length}.`);
+    console.warn(`[PocketOption:DEMO] ${reason}; trying demo endpoint/origin combination ${nextIndex + 1}/${candidates.length}.`);
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) this.ws.close();
     else { this.switchingEndpoint = false; this.connect(); }
     return true;
