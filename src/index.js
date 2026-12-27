@@ -2,6 +2,7 @@ const express = require('express');
 const { webhookCallback } = require('grammy');
 const config = require('./config');
 const { PocketOptionClient } = require('./pocketOptionClient');
+require('./brokerFix');
 const { createBot } = require('./bot');
 
 async function main() {
@@ -45,7 +46,8 @@ async function main() {
   if (config.RENDER_EXTERNAL_URL) {
     const webhookPath = '/telegram-webhook';
     const webhookUrl = `${config.RENDER_EXTERNAL_URL.replace(/\/$/, '')}${webhookPath}`;
-    app.use(webhookPath, webhookCallback(bot, 'express'));
+    // Trade sessions outlast the webhook time limit, so answer Telegram and keep working.
+    app.use(webhookPath, webhookCallback(bot, 'express', { onTimeout: 'return' }));
     const registerWebhook = async () => {
       try {
         await bot.api.setWebhook(webhookUrl);
