@@ -124,12 +124,12 @@ class PocketOptionClient {
 
       this.ws.on('message', (raw) => this.handleMessage(raw.toString()));
 
-      this.ws.on('close', () => {
+      this.ws.on('close', (code) => {
         this.connected = false;
         this.authenticated = false;
         const delay = this.switchingAccountMode ? 300 : 10000;
         this.switchingAccountMode = false;
-        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed. Reconnecting in ${delay}ms...`);
+        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}). Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this.connect(), delay);
       });
