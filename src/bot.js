@@ -12,6 +12,18 @@ const {
 // Per-user state
 const sessions = new Map();
 
+function getClientForMode(accountClients, mode = 'DEMO') {
+  if (accountClients && accountClients[mode]) return accountClients[mode];
+  return accountClients; // Backwards compatibility with the former single-client setup.
+}
+
+function connectionStatus(client) {
+  if (!client || !client.hasSsid || !client.hasSsid()) return 'Not configured';
+  if (client.authenticated) return 'Connected ✅';
+  if (client.connected) return 'Authenticating...';
+  return 'Disconnected';
+}
+
 function getSession(userId) {
   if (!sessions.has(userId)) {
     sessions.set(userId, {
@@ -39,9 +51,11 @@ function formatMoney(n) {
   });
 }
 
-function buildMainMenuCaption(session, poClient) {
-  const realBal = poClient.authenticated ? poClient.realBalance : session.realBalance;
-  const demoBal = poClient.authenticated ? poClient.demoBalance : session.demoBalance;
+function buildMainMenuCaption(session, accountClients) {
+  const realClient = getClientForMode(accountClients, 'REAL');
+  const demoClient = getClientForMode(accountClients, 'DEMO');
+  const realBal = realClient?.authenticated ? realClient.realBalance : session.realBalance;
+  const demoBal = demoClient?.authenticated ? demoClient.demoBalance : session.demoBalance;
   const modeBadge = session.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
 
   return (
@@ -69,9 +83,12 @@ function buildMainMenuKeyboard() {
     .url('👥 Invite Friends', config.LINKS.INVITE_URL);
 }
 
-function buildSettingsView(s, poClient) {
-  const realBal = poClient.authenticated ? poClient.realBalance : s.realBalance;
-  const demoBal = poClient.authenticated ? poClient.demoBalance : s.demoBalance;
+function buildSettingsView(s, accountClients) {
+  const realClient = getClientForMode(accountClients, 'REAL');
+  const demoClient = getClientForMode(accountClients, 'DEMO');
+  const activeClient = getClientForMode(accountClients, s.mode);
+  const realBal = realClient?.authenticated ? realClient.realBalance : s.realBalance;
+  const demoBal = demoClient?.authenticated ? demoClient.demoBalance : s.demoBalance;
   const activeBal = s.mode === 'REAL' ? realBal : demoBal;
   const modeBadge = s.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
   const execBadge = s.executionMode === 'live' ? 'LIVE 🔴 (Real WS Orders)' : 'PAPER 🟢 (Safe Simulation)';
@@ -88,7 +105,9 @@ function buildSettingsView(s, poClient) {
     `• Max Smart Scaling steps: <b>${s.maxSteps}</b>\n` +
     `• Scaling factor: <b>${s.scalingFactor}x</b>\n` +
     `• Expiration time: <b>${s.expirationSeconds}s</b>\n` +
-    `• Pocket Option SSID: <b>${poClient.authenticated ? 'Connected ✅' : poClient.hasSsid() ? 'Connecting...' : 'Not set (Paper mode)'}</b>`;
+    `• DEMO connection: <b>${connectionStatus(demoClient)}</b>\n` +
+    `• REAL connection: <b>${connectionStatus(realClient)}</b>\n` +
+    `• Active connection: <b>${connectionStatus(activeClient)}</b>`;
 
   const kb = new InlineKeyboard()
     .text(`Switch Account: ${s.mode === 'DEMO' ? 'REAL 🟢' : 'DEMO 🟡'}`, 'toggle_mode')
@@ -109,7 +128,7 @@ function buildSettingsView(s, poClient) {
   return { text, kb };
 }
 
-function createBot(poClient) {
+function createBot(accountClients) {
   if (!config.TELEGRAM_BOT_TOKEN) {
     throw new Error('TELEGRAM_BOT_TOKEN is missing in environment variables.');
   }
@@ -120,7 +139,7 @@ function createBot(poClient) {
     const session = getSession(ctx.from.id);
     const png = renderMainMenuCard();
     await ctx.replyWithPhoto(new InputFile(png, 'menu.png'), {
-      caption: buildMainMenuCaption(session, poClient),
+      caption: buildMainMenuCaption(session, accountClients),
       parse_mode: 'HTML',
       reply_markup: buildMainMenuKeyboard(),
     });
@@ -131,7 +150,7 @@ function createBot(poClient) {
     const session = getSession(ctx.from.id);
     const png = renderMainMenuCard();
     await ctx.replyWithPhoto(new InputFile(png, 'menu.png'), {
-      caption: buildMainMenuCaption(session, poClient),
+      caption: buildMainMenuCaption(session, accountClients),
       parse_mode: 'HTML',
       reply_markup: buildMainMenuKeyboard(),
     });
@@ -140,15 +159,27 @@ function createBot(poClient) {
   bot.callbackQuery('my_account', async (ctx) => {
     await ctx.answerCallbackQuery();
     const s = getSession(ctx.from.id);
-    const { text, kb } = buildSettingsView(s, poClient);
+    const { text, kb } = buildSettingsView(s, accountClients);
     await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
   });
 
   bot.callbackQuery('toggle_mode', async (ctx) => {
     const s = getSession(ctx.from.id);
-    s.mode = s.mode === 'DEMO' ? 'REAL' : 'DEMO';
-    await ctx.answerCallbackQuery({ text: `Account mode: ${s.mode}` });
-    const { text, kb } = buildSettingsView(s, poClient);
+    if (s.runningSession) {
+      await ctx.answerCallbackQuery({ text: 'Finish the current session before switching accounts.', show_alert: true });
+      return;
+    }
+    const nextMode = s.mode === 'DEMO' ? 'REAL' : 'DEMO';
+    const nextClient = getClientForMode(accountClients, nextMode);
+    if (!nextClient || !nextClient.hasSsid()) {
+      await ctx.answerCallbackQuery({ text: `${nextMode} SSID is not configured in Render yet.`, show_alert: true });
+      return;
+    }
+    s.mode = nextMode;
+    s.lastRanked = [];
+    s.selectedSignal = null;
+    await ctx.answerCallbackQuery({ text: `Selected ${s.mode} account` });
+    const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
     } catch {
@@ -162,7 +193,7 @@ function createBot(poClient) {
     await ctx.answerCallbackQuery({
       text: `Execution mode: ${s.executionMode.toUpperCase()}`,
     });
-    const { text, kb } = buildSettingsView(s, poClient);
+    const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
     } catch {
@@ -174,7 +205,7 @@ function createBot(poClient) {
     const s = getSession(ctx.from.id);
     s.scalingFactor = Number(ctx.match[1]);
     await ctx.answerCallbackQuery({ text: `Scaling set to ${s.scalingFactor}x` });
-    const { text, kb } = buildSettingsView(s, poClient);
+    const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
     } catch {
@@ -186,7 +217,7 @@ function createBot(poClient) {
     const s = getSession(ctx.from.id);
     s.tradesPerSession = Number(ctx.match[1]);
     await ctx.answerCallbackQuery({ text: `Trades/session set to ${s.tradesPerSession}` });
-    const { text, kb } = buildSettingsView(s, poClient);
+    const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
     } catch {
@@ -226,6 +257,15 @@ function createBot(poClient) {
   bot.callbackQuery('start_autotrade', async (ctx) => {
     await ctx.answerCallbackQuery({ text: 'Scanning markets...' });
     const session = getSession(ctx.from.id);
+    const activeClient = getClientForMode(accountClients, session.mode);
+    if (!activeClient || !activeClient.hasSsid()) {
+      await ctx.reply(`The ${session.mode} Pocket Option SSID is not configured in Render.`);
+      return;
+    }
+    if (!activeClient.authenticated) {
+      await ctx.reply(`The ${session.mode} Pocket Option account is not authenticated yet. Check its SSID and Render logs, then try again.`);
+      return;
+    }
 
     const analyzingMsg = await ctx.replyWithPhoto(
       new InputFile(renderAnalyzingCard(), 'analyzing.png'),
@@ -238,7 +278,7 @@ function createBot(poClient) {
     // Scan assets and rank top 4
     const results = [];
     for (const asset of config.OTC_ASSETS) {
-      const candles = await poClient.getCandles(asset, 60);
+      const candles = await activeClient.getCandles(asset, 60);
       results.push(analyzeAsset(asset, candles));
     }
     results.sort((a, b) => b.winRate - a.winRate);
@@ -293,6 +333,7 @@ function createBot(poClient) {
       return;
     }
     session.selectedSignal = sig;
+    session.selectedSignalMode = session.mode;
 
     const header = sig.isBearish
       ? '🚨 <b>Strong Bearish Setup Detected</b>'
@@ -338,6 +379,16 @@ function createBot(poClient) {
       await ctx.answerCallbackQuery({ text: 'Pick a pair first.' });
       return;
     }
+    if (session.selectedSignalMode && session.selectedSignalMode !== session.mode) {
+      session.selectedSignal = null;
+      await ctx.answerCallbackQuery({ text: 'Account changed. Scan again on the selected account.', show_alert: true });
+      return;
+    }
+    const activeClient = getClientForMode(accountClients, session.mode);
+    if (!activeClient || !activeClient.authenticated) {
+      await ctx.answerCallbackQuery({ text: `${session.mode} account is not authenticated.`, show_alert: true });
+      return;
+    }
 
     await ctx.answerCallbackQuery({ text: 'Starting trade session...' });
     session.runningSession = true;
@@ -368,7 +419,7 @@ function createBot(poClient) {
       let currentAmount = baseAmount;
       for (let step = 1; step <= session.maxSteps; step++) {
         tokensUsed += 1;
-        const result = await poClient.executeTrade({
+        const result = await activeClient.executeTrade({
           asset: sig.asset,
           direction: sig.direction,
           amount: currentAmount,
