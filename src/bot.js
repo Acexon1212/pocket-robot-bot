@@ -172,13 +172,24 @@ function createBot(accountClients) {
     const nextMode = s.mode === 'DEMO' ? 'REAL' : 'DEMO';
     const nextClient = getClientForMode(accountClients, nextMode);
     if (!nextClient || !nextClient.hasSsid()) {
-      await ctx.answerCallbackQuery({ text: `${nextMode} SSID is not configured in Render yet.`, show_alert: true });
+      await ctx.answerCallbackQuery({ text: 'Pocket Option session is not configured in Render.', show_alert: true });
+      return;
+    }
+    try {
+      if (typeof nextClient.setAccountMode === 'function') {
+        nextClient.setAccountMode(nextMode);
+      }
+    } catch (err) {
+      await ctx.answerCallbackQuery({ text: err.message || 'Could not switch account mode.', show_alert: true });
       return;
     }
     s.mode = nextMode;
     s.lastRanked = [];
     s.selectedSignal = null;
-    await ctx.answerCallbackQuery({ text: `Selected ${s.mode} account` });
+    s.selectedSignalMode = null;
+    await ctx.answerCallbackQuery({
+      text: `Switching to ${s.mode}; waiting for Pocket Option to authenticate.`
+    });
     const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
@@ -388,6 +399,13 @@ function createBot(accountClients) {
     if (session.selectedSignalMode && session.selectedSignalMode !== session.mode) {
       session.selectedSignal = null;
       await ctx.answerCallbackQuery({ text: 'Account changed. Scan again on the selected account.', show_alert: true });
+      return;
+    }
+    if (session.mode === 'REAL') {
+      await ctx.answerCallbackQuery({
+        text: 'REAL account is available for connection and balance checks only. Order execution is not enabled.',
+        show_alert: true,
+      });
       return;
     }
     if (session.executionMode === 'live') {
