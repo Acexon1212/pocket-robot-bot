@@ -53,10 +53,21 @@ async function main() {
     const webhookPath = '/telegram-webhook';
     const webhookUrl = `${config.RENDER_EXTERNAL_URL.replace(/\/$/, '')}${webhookPath}`;
     app.use(webhookPath, webhookCallback(bot, 'express'));
-    app.listen(config.PORT, async () => {
+    const registerWebhook = async () => {
+      try {
+        await bot.api.setWebhook(webhookUrl);
+        console.log('[Bot] Telegram webhook registered.');
+      } catch {
+        // Do not terminate the web service on a transient Telegram API timeout.
+        // Retry without logging the Bot API URL, which contains the bot token.
+        console.error('[Bot] Telegram webhook registration failed; server remains online. Retrying in 30 seconds.');
+        const retry = setTimeout(registerWebhook, 30000);
+        if (typeof retry.unref === 'function') retry.unref();
+      }
+    };
+    app.listen(config.PORT, () => {
       console.log(`[Server] Listening on port ${config.PORT} (webhook mode)`);
-      await bot.api.setWebhook(webhookUrl);
-      console.log(`[Bot] Webhook set to ${webhookUrl}`);
+      void registerWebhook();
     });
   } else {
     app.listen(config.PORT, () => {
