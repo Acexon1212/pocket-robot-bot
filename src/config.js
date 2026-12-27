@@ -19,9 +19,8 @@ module.exports = {
     process.env.POCKET_OPTION_DEMO_SSID ||
     process.env.POCKET_OPTION_REAL_SSID ||
     '',
-  POCKET_OPTION_WS_URL:
-    process.env.POCKET_OPTION_WS_URL ||
-    'wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket',
+  // Empty by default: the client selects the correct regional endpoint for DEMO/REAL.
+  POCKET_OPTION_WS_URL: process.env.POCKET_OPTION_WS_URL || '',
   EXECUTION_MODE: (process.env.EXECUTION_MODE || 'paper').toLowerCase(),
   DEFAULT_TRADES_PER_SESSION: Number(process.env.DEFAULT_TRADES_PER_SESSION || 5),
   DEFAULT_MAX_STEPS: Number(process.env.DEFAULT_MAX_STEPS || 6),
