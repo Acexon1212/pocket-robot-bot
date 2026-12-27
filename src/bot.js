@@ -32,8 +32,8 @@ function getSession(userId) {
     sessions.set(userId, {
       mode: 'DEMO', // DEMO | REAL
       executionMode: config.EXECUTION_MODE, // paper | live
-      demoBalance: config.INITIAL_DEMO_BALANCE,
-      realBalance: 0,
+      demoBalance: null,
+      realBalance: null,
       tokens: config.INITIAL_TOKENS,
       tradesPerSession: config.DEFAULT_TRADES_PER_SESSION,
       maxSteps: config.DEFAULT_MAX_STEPS,
@@ -57,14 +57,14 @@ function formatMoney(n) {
 function buildMainMenuCaption(session, accountClients) {
   const realClient = getClientForMode(accountClients, 'REAL');
   const demoClient = getClientForMode(accountClients, 'DEMO');
-  const realBal = realClient?.authenticated ? realClient.realBalance : session.realBalance;
-  const demoBal = demoClient?.authenticated ? demoClient.demoBalance : session.demoBalance;
+  const realBal = realClient?.authenticated && Number.isFinite(realClient.realBalance) ? `${formatMoney(realClient.realBalance)} USD` : 'Unavailable — not synced';
+  const demoBal = demoClient?.authenticated && Number.isFinite(demoClient.demoBalance) ? `${formatMoney(demoClient.demoBalance)} USD` : 'Unavailable — not synced';
   const modeBadge = session.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
 
   return (
     `<b>Trading mode: ${modeBadge}</b>\n\n` +
-    `💰 Real Balance: <code>${formatMoney(realBal)} USD</code>\n` +
-    `💰 Demo Balance: <code>${formatMoney(demoBal)} USD</code>\n` +
+    `💰 Real Balance: <code>${realBal}</code>\n` +
+    `💰 Demo Balance: <code>${demoBal}</code>\n` +
     `🔷 Available Tokens: <b>${session.tokens}</b>\n\n` +
     `Your bot is ready. Your balance is waiting.\n` +
     `Hit 🚀 <b>Start Autotrade</b>!`
@@ -90,17 +90,17 @@ function buildSettingsView(s, accountClients) {
   const realClient = getClientForMode(accountClients, 'REAL');
   const demoClient = getClientForMode(accountClients, 'DEMO');
   const activeClient = getClientForMode(accountClients, s.mode);
-  const realBal = realClient?.authenticated ? realClient.realBalance : s.realBalance;
-  const demoBal = demoClient?.authenticated ? demoClient.demoBalance : s.demoBalance;
+  const realBal = realClient?.authenticated && Number.isFinite(realClient.realBalance) ? `${formatMoney(realClient.realBalance)} USD` : 'Unavailable — not synced';
+  const demoBal = demoClient?.authenticated && Number.isFinite(demoClient.demoBalance) ? `${formatMoney(demoClient.demoBalance)} USD` : 'Unavailable — not synced';
   const activeBal = s.mode === 'REAL' ? realBal : demoBal;
   const modeBadge = s.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
   const execBadge = s.executionMode === 'live' ? 'LIVE 🔒 (Disabled pending broker verification)' : 'PAPER 🟢 (Safe Simulation)';
 
   const text =
     `<b>👤 My Account & Bot Settings</b>\n\n` +
-    `💰 <b>Real Balance:</b> <code>${formatMoney(realBal)} USD</code>\n` +
-    `💰 <b>Demo Balance:</b> <code>${formatMoney(demoBal)} USD</code>\n` +
-    `💵 <b>Active (${s.mode}):</b> <code>${formatMoney(activeBal)} USD</code>\n` +
+    `💰 <b>Real Balance:</b> <code>${realBal}</code>\n` +
+    `💰 <b>Demo Balance:</b> <code>${demoBal}</code>\n` +
+    `💵 <b>Active (${s.mode}):</b> <code>${activeBal}</code>\n` +
     `🔷 <b>Tokens:</b> <b>${s.tokens}</b>\n\n` +
     `• Trading mode: <b>${modeBadge}</b>\n` +
     `• Execution mode: <b>${execBadge}</b>\n` +
@@ -508,13 +508,17 @@ function createBot(accountClients) {
     }
 
     // Update balance & tokens
-    if (isDemo) session.demoBalance = Math.max(0, session.demoBalance + sessionNet);
-    else session.realBalance = Math.max(0, session.realBalance + sessionNet);
+    // Paper outcomes are simulations; never add them to the broker balance.
     session.tokens = Math.max(0, session.tokens - tokensUsed);
     session.runningSession = false;
 
     const isProfit = sessionNet >= 0;
-    const balanceNow = isDemo ? session.demoBalance : session.realBalance;
+    const brokerBalance = activeClient.authenticated
+      ? (isDemo ? activeClient.demoBalance : activeClient.realBalance)
+      : null;
+    const balanceLabel = Number.isFinite(brokerBalance)
+      ? `${formatMoney(brokerBalance)} USD`
+      : 'Unavailable — broker balance not synced';
     const resultKb = new InlineKeyboard()
       .text('🚀 New Trade', 'start_autotrade')
       .row()
@@ -525,7 +529,8 @@ function createBot(accountClients) {
       caption:
         `${isProfit ? '🎉 <b>Victory! Trade completed 🚀</b>' : '⚠️ <b>Session ended</b>'}\n\n` +
         `🔸 Result: <b>${sessionNet >= 0 ? '' : '-'}${Math.abs(sessionNet).toFixed(2)} USD</b>\n` +
-        `🔸 Balance: <b>${formatMoney(balanceNow)} USD</b>\n` +
+        `🔸 Broker balance: <b>${balanceLabel}</b>\n` +
+        `🔸 Paper P/L (simulation only): <b>${sessionNet.toFixed(2)} USD</b>\n` +
         `🔸 Tokens used: <b>${tokensUsed}</b>\n\n` +
         `${isProfit ? '🔥 Momentum is on your side. Keep going? 💪' : 'Adjust your settings and try again.'}`,
       parse_mode: 'HTML',
