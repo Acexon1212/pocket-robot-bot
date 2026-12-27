@@ -300,20 +300,33 @@ function createBot(accountClients) {
       }
     );
 
-    // Scan assets and rank top 4
+    // Analyse only genuine broker candles. Never rank synthetic/random data.
     const results = [];
     for (const asset of config.OTC_ASSETS) {
       const candles = await activeClient.getCandles(asset, 60);
+      if (!Array.isArray(candles) || candles.length < 30) continue;
       results.push(analyzeAsset(asset, candles));
     }
     results.sort((a, b) => b.winRate - a.winRate);
     const top4 = results.slice(0, 4);
     session.lastRanked = top4;
 
-    // Brief animated caption update matching video
+    if (top4.length === 0) {
+      try {
+        await bot.api.editMessageCaption(ctx.chat.id, analyzingMsg.message_id, {
+          caption: '⚠️ <b>No verified market candles available.</b>\n\nPocket Option is not authenticated or has not supplied candle history. No signal was generated. Please try again when live market data is available.',
+          parse_mode: 'HTML',
+        });
+      } catch {
+        await ctx.reply('⚠️ No verified market candles available. No signal was generated.');
+      }
+      return;
+    }
+
+    // Brief caption update reflects the actual number of assets analysed.
     try {
       await bot.api.editMessageCaption(ctx.chat.id, analyzingMsg.message_id, {
-        caption: `🤖 <b>AI is reading the market...</b>\n\nAssets scanned: <b>140</b>\n<code>RSI · MACD · MA50 · MA200</code>`,
+        caption: `🤖 <b>AI is reading the market...</b>\n\nAssets analysed: <b>${results.length}</b>\n<code>RSI · MACD · MA50 · MA200</code>`,
         parse_mode: 'HTML',
       });
     } catch {
