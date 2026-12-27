@@ -17,8 +17,11 @@ function getClientForMode(accountClients, mode = 'DEMO') {
   return accountClients; // Backwards compatibility with the former single-client setup.
 }
 
-function connectionStatus(client) {
+function connectionStatus(client, expectedMode) {
   if (!client || !client.hasSsid || !client.hasSsid()) return 'Not configured';
+  if (expectedMode && client.accountMode && client.accountMode !== expectedMode) {
+    return `Inactive (shared session on ${client.accountMode})`;
+  }
   if (client.authenticated) return 'Connected ✅';
   if (client.connected) return 'Authenticating...';
   return 'Disconnected';
@@ -105,9 +108,9 @@ function buildSettingsView(s, accountClients) {
     `• Max Smart Scaling steps: <b>${s.maxSteps}</b>\n` +
     `• Scaling factor: <b>${s.scalingFactor}x</b>\n` +
     `• Expiration time: <b>${s.expirationSeconds}s</b>\n` +
-    `• DEMO connection: <b>${connectionStatus(demoClient)}</b>\n` +
-    `• REAL connection: <b>${connectionStatus(realClient)}</b>\n` +
-    `• Active connection: <b>${connectionStatus(activeClient)}</b>`;
+    `• DEMO connection: <b>${connectionStatus(demoClient, 'DEMO')}</b>\n` +
+    `• REAL connection: <b>${connectionStatus(realClient, 'REAL')}</b>\n` +
+    `• Active connection: <b>${connectionStatus(activeClient, s.mode)}</b>`;
 
   const kb = new InlineKeyboard()
     .text(`Switch Account: ${s.mode === 'DEMO' ? 'REAL 🟢' : 'DEMO 🟡'}`, 'toggle_mode')
@@ -183,10 +186,15 @@ function createBot(accountClients) {
       await ctx.answerCallbackQuery({ text: err.message || 'Could not switch account mode.', show_alert: true });
       return;
     }
+    // A single credential has one active account mode for the whole bot.
+    // Synchronize every Telegram user's session to avoid cross-user mode races.
+    for (const otherSession of sessions.values()) {
+      otherSession.mode = nextMode;
+      otherSession.lastRanked = [];
+      otherSession.selectedSignal = null;
+      otherSession.selectedSignalMode = null;
+    }
     s.mode = nextMode;
-    s.lastRanked = [];
-    s.selectedSignal = null;
-    s.selectedSignalMode = null;
     await ctx.answerCallbackQuery({
       text: `Switching to ${s.mode}; waiting for Pocket Option to authenticate.`
     });
