@@ -11,7 +11,8 @@ const config = require('./config');
 class PocketOptionClient {
   constructor(ssid, wsUrl, executionMode = 'paper', accountMode = 'DEMO') {
     this.rawSsid = (ssid || '').trim();
-    this.wsUrl = wsUrl || config.POCKET_OPTION_WS_URL;
+    this.wsUrlOverride = wsUrl || '';
+    this.wsUrl = this.wsUrlOverride || this.resolveWsUrl();
     this.executionMode = executionMode;
     this.accountMode = accountMode === 'REAL' ? 'REAL' : 'DEMO';
     this.ws = null;
@@ -24,6 +25,14 @@ class PocketOptionClient {
     this.reconnectTimer = null;
     this.orderSeq = 1;
     this.switchingAccountMode = false;
+    this.authRejected = false;
+  }
+
+  resolveWsUrl() {
+    if (this.accountMode === 'DEMO') {
+      return 'wss://demo-api-eu.po.market/socket.io/?EIO=4&transport=websocket';
+    }
+    return 'wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket';
   }
 
   hasSsid() {
@@ -32,12 +41,18 @@ class PocketOptionClient {
 
   setAccountMode(mode) {
     const nextMode = mode === 'REAL' ? 'REAL' : 'DEMO';
+    if (this.authRejected) {
+      console.warn(`[PocketOption:${this.accountMode}] Reconnect paused because the server rejected authentication. Switch mode or restart after correcting the session.`);
+      return;
+    }
     if (!this.hasSsid()) {
       throw new Error('Pocket Option session is not configured.');
     }
     if (nextMode === this.accountMode) return false;
 
     this.accountMode = nextMode;
+    this.wsUrl = this.wsUrlOverride || this.resolveWsUrl();
+    this.authRejected = false;
     this.authenticated = false;
     this.candlesBySymbol.clear();
     for (const resolve of this.pendingHistoryResolvers.values()) resolve(null);
@@ -152,11 +167,11 @@ class PocketOptionClient {
       this.ws.on('close', (code, reason) => {
         this.connected = false;
         this.authenticated = false;
-        const delay = this.switchingAccountMode ? 300 : 10000;
+        const delay = this.authRejected ? 0 : (this.switchingAccountMode ? 300 : 10000);
         this.switchingAccountMode = false;
         console.warn(`[PocketOption:${this.accountMode}] WebSocket closed (code ${code}, reason length ${reason ? reason.length : 0}). Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => this.connect(), delay);
+        if (!this.authRejected) this.reconnectTimer = setTimeout(() => this.connect(), delay);
       });
 
       this.ws.on('unexpected-response', (_request, response) => {
@@ -188,6 +203,13 @@ class PocketOptionClient {
     if (msg.startsWith('42')) {
       try {
         const [event, data] = JSON.parse(msg.slice(2));
+        if (event === 'NotAuthorized') {
+          this.authRejected = true;
+          this.authenticated = false;
+          console.error(`[PocketOption:${this.accountMode}] Broker rejected the supplied session (NotAuthorized). Automatic reconnect stopped.`);
+          return;
+        }
+        console.log(`[PocketOption:${this.accountMode}] Socket.IO event received: ${String(event).slice(0, 48)}.`);
         if (event === 'successauth' || event === 'auth') {
           this.authenticated = true;
           console.log(`[PocketOption:${this.accountMode}] Authenticated with SSID.`);
