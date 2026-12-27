@@ -256,7 +256,7 @@ class PocketOptionClient {
       const authFrames = this.formatAuthFrames();
       if (authFrames) {
         // Safe diagnostics only: never log the session, UID, or payload values.
-        let shape = { parseable: false, hasSession: false, hasUid: false, hasIsDemo: false, hasPlatform: false, isDemo: null };
+        let shape = { parseable: false, hasSession: false, hasUid: false, uidType: null, hasIsDemo: false, hasPlatform: false, hasIsFastHistory: false, isFastHistoryType: null, hasIsOptimized: false, isOptimizedType: null, isDemo: null };
         try {
           const packet = authFrames.authFrame.startsWith('42[') ? JSON.parse(authFrames.authFrame.slice(2)) : null;
           const auth = Array.isArray(packet) && packet[0] === 'auth' ? packet[1] : null;
@@ -265,8 +265,13 @@ class PocketOptionClient {
               parseable: true,
               hasSession: typeof auth.session === 'string' && auth.session.length > 0,
               hasUid: auth.uid !== undefined && auth.uid !== null && String(auth.uid).length > 0,
+              uidType: auth.uid === null ? 'null' : Array.isArray(auth.uid) ? 'array' : typeof auth.uid,
               hasIsDemo: auth.isDemo !== undefined,
               hasPlatform: auth.platform !== undefined,
+              hasIsFastHistory: auth.isFastHistory !== undefined,
+              isFastHistoryType: auth.isFastHistory === null ? 'null' : typeof auth.isFastHistory,
+              hasIsOptimized: auth.isOptimized !== undefined,
+              isOptimizedType: auth.isOptimized === null ? 'null' : typeof auth.isOptimized,
               isDemo: auth.isDemo === 1 || auth.isDemo === '1' ? 1 : auth.isDemo === 0 || auth.isDemo === '0' ? 0 : 'unexpected',
             };
           }
