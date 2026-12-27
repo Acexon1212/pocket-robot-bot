@@ -91,7 +91,7 @@ function buildSettingsView(s, accountClients) {
   const demoBal = demoClient?.authenticated ? demoClient.demoBalance : s.demoBalance;
   const activeBal = s.mode === 'REAL' ? realBal : demoBal;
   const modeBadge = s.mode === 'REAL' ? 'REAL 🟢' : 'DEMO 🟡';
-  const execBadge = s.executionMode === 'live' ? 'LIVE 🔴 (Real WS Orders)' : 'PAPER 🟢 (Safe Simulation)';
+  const execBadge = s.executionMode === 'live' ? 'LIVE 🔒 (Disabled pending broker verification)' : 'PAPER 🟢 (Safe Simulation)';
 
   const text =
     `<b>👤 My Account & Bot Settings</b>\n\n` +
@@ -113,7 +113,7 @@ function buildSettingsView(s, accountClients) {
     .text(`Switch Account: ${s.mode === 'DEMO' ? 'REAL 🟢' : 'DEMO 🟡'}`, 'toggle_mode')
     .row()
     .text(
-      `Execution: ${s.executionMode === 'live' ? 'PAPER 🟢' : 'LIVE 🔴'}`,
+      `Execution: ${s.executionMode === 'live' ? 'PAPER 🟢' : 'LIVE 🔒'}`,
       'toggle_exec_mode'
     )
     .row()
@@ -189,10 +189,16 @@ function createBot(accountClients) {
 
   bot.callbackQuery('toggle_exec_mode', async (ctx) => {
     const s = getSession(ctx.from.id);
-    s.executionMode = s.executionMode === 'live' ? 'paper' : 'live';
-    await ctx.answerCallbackQuery({
-      text: `Execution mode: ${s.executionMode.toUpperCase()}`,
-    });
+    if (s.executionMode === 'live') {
+      s.executionMode = 'paper';
+      await ctx.answerCallbackQuery({ text: 'PAPER mode enabled.' });
+    } else {
+      await ctx.answerCallbackQuery({
+        text: 'LIVE orders are locked until broker acknowledgements and real outcomes are verified.',
+        show_alert: true,
+      });
+      return;
+    }
     const { text, kb } = buildSettingsView(s, accountClients);
     try {
       await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
@@ -382,6 +388,10 @@ function createBot(accountClients) {
     if (session.selectedSignalMode && session.selectedSignalMode !== session.mode) {
       session.selectedSignal = null;
       await ctx.answerCallbackQuery({ text: 'Account changed. Scan again on the selected account.', show_alert: true });
+      return;
+    }
+    if (session.executionMode === 'live') {
+      await ctx.answerCallbackQuery({ text: 'LIVE execution is locked pending verified broker order/results handling. Switch to PAPER mode.', show_alert: true });
       return;
     }
     const activeClient = getClientForMode(accountClients, session.mode);
