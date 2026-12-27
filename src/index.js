@@ -5,14 +5,24 @@ const { PocketOptionClient } = require('./pocketOptionClient');
 const { createBot } = require('./bot');
 
 async function main() {
-  const poClient = new PocketOptionClient(
-    config.POCKET_OPTION_SSID,
-    config.POCKET_OPTION_WS_URL,
-    config.EXECUTION_MODE
-  );
-  poClient.connect();
+  const accountClients = {
+    DEMO: new PocketOptionClient(
+      config.POCKET_OPTION_DEMO_SSID,
+      config.POCKET_OPTION_WS_URL,
+      config.EXECUTION_MODE,
+      'DEMO'
+    ),
+    REAL: new PocketOptionClient(
+      config.POCKET_OPTION_REAL_SSID,
+      config.POCKET_OPTION_WS_URL,
+      config.EXECUTION_MODE,
+      'REAL'
+    ),
+  };
+  accountClients.DEMO.connect();
+  accountClients.REAL.connect();
 
-  const bot = createBot(poClient);
+  const bot = createBot(accountClients);
 
   const app = express();
   app.use(express.json());
@@ -22,8 +32,16 @@ async function main() {
       ok: true,
       bot: config.BOT_NAME,
       executionMode: config.EXECUTION_MODE,
-      pocketOptionConnected: poClient.connected,
-      pocketOptionAuthenticated: poClient.authenticated,
+      pocketOption: {
+        demo: {
+          connected: accountClients.DEMO.connected,
+          authenticated: accountClients.DEMO.authenticated,
+        },
+        real: {
+          connected: accountClients.REAL.connected,
+          authenticated: accountClients.REAL.authenticated,
+        },
+      },
     });
   });
 
