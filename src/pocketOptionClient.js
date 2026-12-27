@@ -207,6 +207,7 @@ class PocketOptionClient {
           : frame === '41' ? 'namespace-disconnect'
           : frame.startsWith('44') ? 'namespace-connect-error'
           : frame.startsWith('42') ? 'socket-event'
+          : /^45\d+-/.test(frame) ? 'socket-binary-event-header'
           : frame === '2' ? 'ping'
           : frame === '3' ? 'pong'
           : 'other';
@@ -283,9 +284,11 @@ class PocketOptionClient {
       }
       return;
     }
-    if (msg.startsWith('42')) {
+    if (msg.startsWith('42') || /^45\d+-/.test(msg)) {
       try {
-        const [event, data] = JSON.parse(msg.slice(2));
+        const binaryHeader = msg.match(/^45\d+-/);
+        const packetPrefixLength = msg.startsWith('42') ? 2 : binaryHeader[0].length;
+        const [event, data] = JSON.parse(msg.slice(packetPrefixLength));
         if (event === 'NotAuthorized' || event === 'auth/error') {
           this.authenticated = false;
           if (!this.advanceDemoEndpoint(`Broker rejected authentication (${event})`)) {
@@ -303,9 +306,6 @@ class PocketOptionClient {
           this.sendRaw('42["ps"]');
         }
         if (event === 'successupdateBalance' || event === 'updateBalance') {
-          this.authenticated = true;
-          clearTimeout(this.authTimer);
-          this.authTimer = null;
           const balance = typeof data === 'number' ? data : data?.balance;
           if (typeof balance === 'number') {
             const incomingMode = data.isDemo === undefined
