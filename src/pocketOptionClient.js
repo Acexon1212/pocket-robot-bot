@@ -71,47 +71,45 @@ class PocketOptionClient {
 
   formatAuthFrame() {
     if (!this.rawSsid) return null;
-    const isDemo = this.accountMode === 'DEMO' ? 1 : 0;
+    const expectedDemo = this.accountMode === 'DEMO' ? 1 : 0;
 
-    // Full Socket.IO auth frames and JSON payloads are normalized to the
-    // selected account type while preserving the supplied session/uid data.
-    if (this.rawSsid.startsWith('42[')) {
+    // A complete browser-captured Socket.IO auth frame is forwarded verbatim.
+    // Do not rename fields, drop optional flags, or rewrite isDemo: the broker
+    // may require fields added after this client was written.
+    if (this.rawSsid.startsWith('42')) {
       try {
         const packet = JSON.parse(this.rawSsid.slice(2));
-        if (Array.isArray(packet) && packet[0] === 'auth' && packet[1] && typeof packet[1] === 'object') {
-          // Pocket Option's auth event expects the credential under "session".
-          // Some copied auth frames label the same credential "sessionToken".
-          if (!packet[1].session && packet[1].sessionToken) {
-            packet[1].session = packet[1].sessionToken;
-          }
-          delete packet[1].sessionToken;
-          packet[1].isDemo = isDemo;
-          return `42${JSON.stringify(packet)}`;
+        const auth = Array.isArray(packet) && packet[0] === 'auth' ? packet[1] : null;
+        if (!auth || typeof auth !== 'object' || typeof auth.session !== 'string' || !auth.session) {
+          console.warn('[PocketOption] Rejected malformed captured auth frame (required fields unavailable).');
+          return null;
         }
+        if (Number(auth.isDemo) !== expectedDemo) {
+          console.warn('[PocketOption] Captured session account type does not match selected account mode; refusing to rewrite it.');
+          return null;
+        }
+        return this.rawSsid;
       } catch {
-        // Preserve provider-formatted frames that are not plain JSON.
+        console.warn('[PocketOption] Captured auth frame is not valid JSON.');
+        return null;
       }
-      return this.rawSsid;
     }
 
+    // A bare JSON auth object is wrapped without changing any of its fields.
     if (this.rawSsid.startsWith('{')) {
-      const auth = JSON.parse(this.rawSsid);
-      if (!auth.session && auth.sessionToken) {
-        auth.session = auth.sessionToken;
+      try {
+        const auth = JSON.parse(this.rawSsid);
+        if (!auth || typeof auth !== 'object' || typeof auth.session !== 'string' || !auth.session) return null;
+        if (Number(auth.isDemo) !== expectedDemo) return null;
+        return `42["auth",${JSON.stringify(auth)}]`;
+      } catch {
+        return null;
       }
-      delete auth.sessionToken;
-      auth.isDemo = isDemo;
-      return `42["auth",${JSON.stringify(auth)}]`;
     }
 
-    // A bare session string has no UID. Keep the existing fallback shape,
-    // but make its account flag match this dedicated connection.
-    return `42["auth",${JSON.stringify({
-      session: this.rawSsid,
-      isDemo,
-      uid: 0,
-      platform: 2,
-    })}]`;
+    // Never invent uid/platform values or convert sessionToken into session.
+    console.warn('[PocketOption] Bare session value rejected; a complete captured auth frame is required.');
+    return null;
   }
 
   connect() {
@@ -311,7 +309,9 @@ class PocketOptionClient {
       if (live && live.length >= 20) return live;
     }
 
-    return this.buildSyntheticCandles(asset.basePrice, periodSeconds, 80);
+    // No fabricated candles: callers must treat missing broker history as
+    // unavailable market data rather than analysing random synthetic prices.
+    return null;
   }
 
   buildSyntheticCandles(basePrice, periodSeconds, count = 80) {
