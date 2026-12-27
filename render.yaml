@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: pocket-robot-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: POCKET_OPTION_SSID
+        sync: false
+      - key: EXECUTION_MODE
+        value: paper
+      - key: POCKET_OPTION_WS_URL
+        value: wss://api-eu.po.market/socket.io/?EIO=4&transport=websocket
+      - key: DEFAULT_TRADES_PER_SESSION
+        value: "5"
+      - key: DEFAULT_MAX_STEPS
+        value: "6"
+      - key: DEFAULT_SCALING_FACTOR
+        value: "2.2"
+      - key: DEFAULT_EXPIRATION_SECONDS
+        value: "10"
+      - key: BOT_NAME
+        value: POCKET ROBOT
+      - key: DEPOSIT_URL
+        value: https://pocketoption.com
+      - key: COMMUNITY_URL
+        value: https://t.me/Telegram
+      - key: SUPPORT_URL
+        value: https://t.me/Telegram
+      - key: INVITE_URL
+        value: https://t.me/Telegram
