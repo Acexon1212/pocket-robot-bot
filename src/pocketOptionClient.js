@@ -241,6 +241,9 @@ class PocketOptionClient {
     if (requestedAccount !== this.accountMode) {
       throw new Error(`Account mismatch: ${requestedAccount} trade routed to ${this.accountMode} connection.`);
     }
+    if (mode === 'live') {
+      throw new Error('Live order submission is disabled until broker acknowledgements and actual outcomes are implemented.');
+    }
     const action = direction === 'UP' ? 'call' : 'put';
 
     if (
