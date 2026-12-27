@@ -23,6 +23,7 @@ class PocketOptionClient {
     this.pendingHistoryResolvers = new Map();
     this.reconnectTimer = null;
     this.orderSeq = 1;
+    this.switchingAccountMode = false;
   }
 
   hasSsid() {
@@ -48,6 +49,7 @@ class PocketOptionClient {
       this.ws.readyState === WebSocket.OPEN ||
       this.ws.readyState === WebSocket.CONNECTING
     )) {
+      this.switchingAccountMode = true;
       this.ws.close();
     } else {
       this.connect();
@@ -125,9 +127,11 @@ class PocketOptionClient {
       this.ws.on('close', () => {
         this.connected = false;
         this.authenticated = false;
-        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed. Reconnecting in 10s...`);
+        const delay = this.switchingAccountMode ? 300 : 10000;
+        this.switchingAccountMode = false;
+        console.warn(`[PocketOption:${this.accountMode}] WebSocket closed. Reconnecting in ${delay}ms...`);
         clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => this.connect(), 10000);
+        this.reconnectTimer = setTimeout(() => this.connect(), delay);
       });
 
       this.ws.on('error', (err) => {
