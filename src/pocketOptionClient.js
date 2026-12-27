@@ -18,8 +18,8 @@ class PocketOptionClient {
     this.ws = null;
     this.connected = false;
     this.authenticated = false;
-    this.realBalance = 0;
-    this.demoBalance = config.INITIAL_DEMO_BALANCE;
+    this.realBalance = null;
+    this.demoBalance = null;
     this.candlesBySymbol = new Map();
     this.pendingHistoryResolvers = new Map();
     this.reconnectTimer = null;
