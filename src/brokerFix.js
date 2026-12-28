@@ -29,14 +29,12 @@ P.handleMessage = function (msg) {
 };
 
 P.onOrderEvent = function (event, data) {
-  // The server does not always send "successauth". Account data only follows a login,
-  // so treat it as proof and stop the timer that would drop this connection.
-  if (!this.authenticated && (event === 'updateAssets' || event === 'successupdateBalance')) {
+  // Only a balance proves a login. The market list is sent even to refused sessions.
+  if (!this.authenticated && event === 'successupdateBalance') {
     this.authenticated = true;
     clearTimeout(this.authTimer);
     this.authTimer = null;
-    console.log(`[PocketOption:${this.accountMode}] Session accepted (${event}).`);
-    this.sendRaw('42["ps"]');
+    console.log(`[PocketOption:${this.accountMode}] Session accepted (balance received).`);
   }
   if (!this.orders || !data) return;
   if (event === 'successopenOrder') {
